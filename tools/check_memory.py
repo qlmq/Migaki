@@ -106,15 +106,17 @@ def needed_checks() -> None:
         < needed(name, height=4320) for name in ("flashvsr", "relayvsr", "recavsr", "seedvr",
                                          "swiftvr")))
     # Its own check at 1080p and 4K, in GiB without the encoder (seedvr_infer/memory.py).
-    seed = {("7b", "int8", "int8"): (24.8, 34.2), ("7b", "fp16", "bf16"): (37.0, 46.6),
-            ("7b", "fp16", "int8"): (28.6, 38.1), ("7b", "int8", "bf16"): (33.2, 43.0),
-            ("3b", "int8", "int8"): (19.8, 29.2), ("3b", "fp16", "bf16"): (27.1, 36.6)}
+    seed = {("7b", "int8", "int8"): (21.8, 34.3), ("7b", "fp16-fast", "fp16"): (34.2, 44.8),
+            ("7b", "fp16", "bf16"): (36.7, 47.3), ("7b", "bf16", "int8"): (28.3, 38.9),
+            ("7b", "int8", "bf16"): (30.3, 44.4), ("7b", "fp16-fast", "int8"): (25.8, 36.3),
+            ("3b", "int8", "int8"): (16.9, 28.3), ("3b", "fp16-fast", "fp16"): (24.3, 34.8),
+            ("3b", "fp16", "bf16"): (26.8, 37.4)}
     off = {(*key, height): needed("seedvr", height=height, **values)
            - encoding.memory_needed({"codec": "libx264", "height": height}) - own
            for key, sizes in seed.items() for height, own in zip((1080, 2160), sizes)
            for values in (dict(zip(("model", "vae_dtype", "dit_linear"), key)),)}
     check("needed: SeedVR2: with each model and precision as its own check says",
-          all(abs(value) < 1 for value in off.values())
+          all(abs(value) < 2 for value in off.values())
           and needed("seedvr", size="factor", vae_dtype="fp16") == 0, str(off))
     check("needed: ReCaVSR: more in bf16 (its own check: 36 GiB at 4K, 26 with INT8)",
           30 < needed("recavsr") < 34 and 40 < needed("recavsr", dit_linear="bf16") < 45

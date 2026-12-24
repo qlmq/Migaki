@@ -1,8 +1,8 @@
 """Super-resolution with SeedVR2 (the SeedVR fork's own ``inference.py`` in its own venv).
 
 Made for the version of the fork that has ``inference.py`` and ``seedvr_infer`` (the
-original's scripts need flash-attn and take a whole video at once) with INT8 for both parts
-(``--dit-linear``, ``--vae-dtype int8``; 2026-12-24). Started as ``python -u
+original's scripts need flash-attn and take a whole video at once) with FP16 kernels for both
+parts (``--vae-dtype fp16-fast``, ``--dit-linear fp16``; 2026-12-25). Started as ``python -u
 inference.py --progress-json --input ... --output <task folder>\\engine.mp4 --model-dir
 <folder>\\ckpts ...`` in its folder, then the input's audio is added (``taskkit.engine``).
 Every option is passed, so the output does not change when the engine's defaults do.
@@ -15,10 +15,10 @@ ratio, even) or at the input's size times the scale; one with an odd side is wri
 (``prepare``).
 
 The built-in presets are both the 7B model, and take the coarse colors from the input, since
-the model alone shifts them. Quality computes the encoder and the decoder in FP16 (BF16, the
-original's, has coarser steps than 10-bit video), Balanced everything it can in INT8: 2.5
-times as fast. The 3B model is hardly faster (the encoder and the decoder take most of the
-time) and saves memory only. The first INT8 run ever takes half a minute longer.
+the model alone shifts them. Quality computes in FP16 with the engine's own kernels (BF16, the
+original's, has coarser steps than 10-bit video), Balanced everything it can in INT8: about
+1.9 times as fast. The 3B model is hardly faster (the encoder and the decoder take most of
+the time) and saves memory only. The first run ever with either takes half a minute longer.
 
 Wrong options, missing model files, an encoder that cannot open and too little memory end
 it before the model loads, with the reason on stderr's last line.
@@ -84,18 +84,21 @@ PARAMETERS = engine.EngineTask.with_audio([
     {"name": "vae_tile", "type": "int", "group": "Parts of the video", "label": "Tile size",
      "default": 896, "min": 256, "max": 2048, "step": 32,
      "description": "The picture is encoded and decoded in tiles of up to this many pixels "
-                    "squared. Larger is a little faster and takes more GPU memory (896: 11 GB, or "
-                    "7 GB with int8)"},
+                    "squared. Larger is a little faster, but not better, and takes more GPU memory "
+                    "(896: 11 GB, 9 GB with fp16-fast, 5 GB with int8)"},
     {"name": "vae_tile_overlap", "type": "int", "group": "Parts of the video",
      "label": "Tile overlap", "default": 64, "min": 32, "max": 512, "step": 8,
      "description": "In pixels; at most a quarter of the tile size"},
     {"name": "vae_dtype", "type": "choice", "group": "Precision", "label": "Encoder and decoder",
+     "default": "bf16", "choices": ["bf16", "fp16", "fp16-fast", "int8"],
+     "description": "fp16: finer steps in the output than bf16, as fast. fp16-fast: like fp16, "
+                    "about 2.3 times as fast, and a fifth less GPU memory. int8: about 4.2 times "
+                    "as fast, and less than half the GPU memory; the output changes slightly"},
+    {"name": "dit_linear", "type": "choice", "group": "Precision", "label": "Linear layers",
      "default": "bf16", "choices": ["bf16", "fp16", "int8"],
-     "description": "fp16: finer steps in the output than bf16, as fast. int8: about 2.6 times "
-                    "as fast, and a third less GPU memory; the output changes slightly"},
-    engine.precision("dit_linear", "Linear layers",
-                     "int8: the model about 2.5 times as fast, and half the memory for its "
-                     "weights; the output changes slightly"),
+     "description": "fp16: the model about 1.5 times as fast as with bf16, and a little more "
+                    "exact. int8: about 3 times as fast, and half the memory for its weights; "
+                    "the output changes slightly"},
     *encoding.codec_parameters(),
 ])
 
@@ -105,7 +108,8 @@ def translatable_strings() -> set[str]:
     return engine.parameter_strings(PARAMETERS, PRESETS)
 
 
-QUALITY = {"size": "height", "model": "7b", "color_fix": "wavelet", "vae_dtype": "fp16"}
+QUALITY = {"size": "height", "model": "7b", "color_fix": "wavelet", "vae_dtype": "fp16-fast",
+           "dit_linear": "fp16"}
 BALANCED = {**QUALITY, "vae_dtype": "int8", "dit_linear": "int8"}
 # Changes from the defaults above.
 PRESETS = {
@@ -135,7 +139,7 @@ class SeedVRTask(engine.EngineTask):
     built_in = PRESETS
     default_preset = "4K: Balanced"
     default_encoding = "H.264 x264"
-    memory = (25, 34)       # Balanced, by the engine's own check before it loads
+    memory = (22, 34)       # Balanced, by the engine's own check before it loads
 
     def upgrade_values(self, values: dict) -> dict:
         """Values saved before INT8 (2026-12-24) run as they did then: the linear layers in
@@ -144,8 +148,8 @@ class SeedVRTask(engine.EngineTask):
         return {"dit_linear": "bf16", **values} if "vae_dtype" in values else values
 
     def memory_needed(self, values: dict) -> float:
-        """By the engine's check too: the model's weights (INT8 halves them) and the GPU memory
-        of the decoder."""
+        """By the engine's check too (within 2 GB): the model's weights (INT8 halves them) and
+        the GPU memory of the decoder."""
         needed = super().memory_needed(values)
         if not needed:
             return needed
@@ -155,7 +159,7 @@ class SeedVRTask(engine.EngineTask):
             needed -= 5
         if values["dit_linear"] != "int8":
             needed += 3.5 if small else 8.5
-        return needed if values["vae_dtype"] == "int8" else needed + 4
+        return needed + {"int8": 0, "fp16-fast": 4}.get(values["vae_dtype"], 6)
 
     def problems(self, values: dict) -> list[str]:
         found = super().problems(values)

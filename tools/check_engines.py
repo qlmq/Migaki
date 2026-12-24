@@ -261,7 +261,7 @@ def value_checks(tasks: dict) -> None:
               seed.saved_problems(new) == [] and seed_options(seed, new)
               == [SEED_PRESETS[name][0], model, "fp16", "bf16", *SEED_COMMON]
               and seed.upgrade_values(values) == values
-              and seed.summary(new).startswith(name + ("*" if "Balanced" in name else "") + " "),
+              and seed.summary(new).startswith(name + "* "),
               f"{seed.summary(new)} {seed_options(seed, new)}")
         saved_file_checks("seedvr", old, {"preset": name, "model": model, "vae_dtype": "fp16",
                                           "dit_linear": "bf16"})
@@ -385,9 +385,9 @@ RECA_PRESETS = {
 # --height, --model and the two precisions; then what all of them share.
 SEED_COMMON = ["wavelet", "21", "3", "3", "896", "64", "666"]
 SEED_PRESETS = {
-    "FHD: Quality": ["1080", "7b", "fp16", "bf16", *SEED_COMMON],
+    "FHD: Quality": ["1080", "7b", "fp16-fast", "fp16", *SEED_COMMON],
     "FHD: Balanced": ["1080", "7b", "int8", "int8", *SEED_COMMON],
-    "4K: Quality": ["2160", "7b", "fp16", "bf16", *SEED_COMMON],
+    "4K: Quality": ["2160", "7b", "fp16-fast", "fp16", *SEED_COMMON],
     "4K: Balanced": ["2160", "7b", "int8", "int8", *SEED_COMMON],
 }
 
@@ -790,7 +790,7 @@ def editor_checks(tasks: dict) -> None:
     shown = {name for name, row in editor.rows.items() if not row[1].isHidden()}
     check("seedvr: FHD: Quality: 1080 and no INT8", editor.values["height"] == 1080
           and [editor.values[k] for k in ("model", "vae_dtype", "dit_linear")]
-          == ["7b", "fp16", "bf16"] and {"height", "dit_linear"} <= shown
+          == ["7b", "fp16-fast", "fp16"] and {"height", "dit_linear"} <= shown
           and "scale" not in shown, str(shown))
     relay = tasks["relayvsr"]
     editor = relay.create_editor(None)

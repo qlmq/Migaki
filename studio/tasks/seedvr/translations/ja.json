@@ -34,14 +34,14 @@
   "Windows at a time": "一度に処理する窓の数",
   "Encoded and decoded in one go. More: fewer joins, and more memory (at 4K 4 GB each)": "まとめてエンコード・デコードする窓の数。多いほどつなぎ目が減り、メモリを多く使う（4K で 1 つ約 4GB）",
   "Tile size": "タイルの大きさ",
-  "The picture is encoded and decoded in tiles of up to this many pixels squared. Larger is a little faster and takes more GPU memory (896: 11 GB, or 7 GB with int8)": "画面をこの画素数の 2 乗までのタイルに分けてエンコード・デコードする。大きいほど少し速く、GPU メモリを多く使う（896 で 11GB、int8 なら 7GB）",
+  "The picture is encoded and decoded in tiles of up to this many pixels squared. Larger is a little faster, but not better, and takes more GPU memory (896: 11 GB, 9 GB with fp16-fast, 5 GB with int8)": "画面をこの画素数の 2 乗までのタイルに分けてエンコード・デコードする。大きいほど少し速く、GPU メモリを多く使う（896 で 11GB、fp16-fast なら 9GB、int8 なら 5GB）。画質は良くならない",
   "Tile overlap": "タイルの重なり",
   "In pixels; at most a quarter of the tile size": "画素単位。タイルの大きさの 4 分の 1 まで",
   "Precision": "精度",
   "Encoder and decoder": "エンコーダーとデコーダー",
-  "fp16: finer steps in the output than bf16, as fast. int8: about 2.6 times as fast, and a third less GPU memory; the output changes slightly": "fp16 は bf16 より出力の階調が細かい。速さは同じ。int8 は約 2.6 倍速く、GPU メモリが 3 割少ない。出力はわずかに変わる",
+  "fp16: finer steps in the output than bf16, as fast. fp16-fast: like fp16, about 2.3 times as fast, and a fifth less GPU memory. int8: about 4.2 times as fast, and less than half the GPU memory; the output changes slightly": "fp16 は bf16 より出力の階調が細かい。速さは同じ。fp16-fast は fp16 と同じ細かさで約 2.3 倍速く、GPU メモリが 2 割少ない。int8 は約 4.2 倍速く、GPU メモリが半分以下。出力はわずかに変わる",
   "Linear layers": "線形層",
-  "int8: the model about 2.5 times as fast, and half the memory for its weights; the output changes slightly": "int8 はモデルが約 2.5 倍速く、重みのメモリが半分になる。出力はわずかに変わる",
+  "fp16: the model about 1.5 times as fast as with bf16, and a little more exact. int8: about 3 times as fast, and half the memory for its weights; the output changes slightly": "fp16 はモデルが bf16 の約 1.5 倍速く、計算も少し正確。int8 は約 3 倍速く、重みのメモリが半分になる。出力はわずかに変わる",
   "The window overlap must be at most half the window length": "窓の重なりは、窓の長さの半分までにしてください",
   "The tile overlap must be at most a quarter of the tile size": "タイルの重なりは、タイルの大きさの 4 分の 1 までにしてください"
 }
