@@ -1,0 +1,72 @@
+# Example command task type: ffmpeg's hqdn3d denoise filter, lossless FFV1 output.
+# To use it, copy this folder to studio\tasks\ (it stays private until
+# .gitignore lists it) or put examples\tasks in STUDIO_TASK_PATH.
+label = "Denoise (hqdn3d)"
+description = "ffmpeg's hqdn3d filter; writes lossless FFV1 in .mkv"
+output_extension = ".mkv"
+summary = "{luma_spatial}"
+command = [
+    "{ffmpeg}", "-hide_banner", "-nostdin", "-y", "-i", "{input}",
+    "-map", "0:v:0",
+    { if = { audio = true }, args = ["-map", "0:a?", "-c:a", "copy"] },
+    "-vf", "hqdn3d={luma_spatial}:{chroma_spatial}:{luma_temporal}:{chroma_temporal}",
+    "-c:v", "ffv1", "-level", "3", "-g", "1", "-slices", "24", "-slicecrc", "1",
+    "{output}",
+]
+
+[[parameters]]
+name = "luma_spatial"
+type = "float"
+label = "Luma, spatial"
+description = "Spatial strength for brightness (ffmpeg's default is 4)"
+default = 4.0
+min = 0.0
+max = 30.0
+step = 0.5
+decimals = 1
+
+[[parameters]]
+name = "chroma_spatial"
+type = "float"
+label = "Chroma, spatial"
+default = 3.0
+min = 0.0
+max = 30.0
+step = 0.5
+decimals = 1
+
+[[parameters]]
+name = "luma_temporal"
+type = "float"
+label = "Luma, temporal"
+default = 6.0
+min = 0.0
+max = 30.0
+step = 0.5
+decimals = 1
+
+[[parameters]]
+name = "chroma_temporal"
+type = "float"
+label = "Chroma, temporal"
+default = 4.5
+min = 0.0
+max = 30.0
+step = 0.5
+decimals = 1
+
+[[parameters]]
+name = "audio"
+type = "bool"
+label = "Copy the audio"
+default = true
+
+[progress]
+format = "regex"
+stream = "stderr"
+# ffmpeg's statistics line, rewritten with '\r': "frame=  123 fps= 45 ..."
+pattern = 'frame=\s*(?P<frame>\d+)\s+fps=\s*(?P<fps>[\d.]+)'
+total = "probe"
+
+[cancel]
+method = "kill"

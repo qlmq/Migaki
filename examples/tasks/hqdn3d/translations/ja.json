@@ -1,0 +1,10 @@
+{
+  "Denoise (hqdn3d)": "ノイズ除去（hqdn3d）",
+  "ffmpeg's hqdn3d filter; writes lossless FFV1 in .mkv": "ffmpeg の hqdn3d フィルター。可逆の FFV1（.mkv）で出力します",
+  "Luma, spatial": "輝度・空間",
+  "Spatial strength for brightness (ffmpeg's default is 4)": "明るさの空間方向の強さ（ffmpeg の既定は 4）",
+  "Chroma, spatial": "色差・空間",
+  "Luma, temporal": "輝度・時間",
+  "Chroma, temporal": "色差・時間",
+  "Copy the audio": "音声をコピーする"
+}

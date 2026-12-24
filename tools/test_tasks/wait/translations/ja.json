@@ -1,0 +1,11 @@
+{
+  "Wait (test)": "待機（テスト）",
+  "Waits and copies the input: for testing the queue": "待ってから入力をコピーします（キューのテスト用）",
+  "Ignore a cancel": "中止を無視する",
+  "Seconds": "秒数",
+  "Frames": "フレーム数",
+  "Fail at frame (0 = never)": "失敗させるフレーム（0 = 失敗しない）",
+  "Frames must be at least 1": "フレーム数は 1 以上にしてください",
+  "{seconds} s": "{seconds} 秒",
+  "Failed at frame {frame} on purpose": "フレーム {frame} でわざと失敗しました"
+}

@@ -1,0 +1,32 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+*.egg-info
+
+# Virtual environment
+.venv
+
+# The app's settings, presets, queue, workflows and window state
+/data/
+
+# Task types: private unless listed here as an exception (one line per
+# published folder, e.g. !/studio/tasks/avisynth/)
+/studio/tasks/*
+!/studio/tasks/__init__.py
+!/studio/tasks/flashvsr/
+!/studio/tasks/avisynth/
+!/studio/tasks/recavsr/
+!/studio/tasks/relayvsr/
+!/studio/tasks/seedvr/
+!/studio/tasks/swiftvr/
+
+# Machine-specific environment variables
+.env
+
+# Development notes
+.claude/
+
+# Shortcut created by make-shortcut.bat (machine-specific paths)
+/*.lnk

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- A picture being polished: dull on the left, shining on the right of the
+       sweep. Flat and bold, so it stays readable at 16 px; only what QtSvg
+       draws (tools/make_icon.py). -->
+  <defs>
+    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="256">
+      <stop offset="0" stop-color="#17324a"/>
+      <stop offset="1" stop-color="#0a1826"/>
+    </linearGradient>
+    <linearGradient id="polished" gradientUnits="userSpaceOnUse" x1="120" y1="70" x2="200" y2="200">
+      <stop offset="0" stop-color="#ffd9c2"/>
+      <stop offset="1" stop-color="#f0744a"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tile)"/>
+  <!-- The picture, its polished part and the sweep between the two. -->
+  <rect x="38" y="70" width="180" height="124" rx="24" fill="#587086"/>
+  <path d="M138 70 H194 A24 24 0 0 1 218 94 V170 A24 24 0 0 1 194 194 H92 Z" fill="url(#polished)"/>
+  <path d="M130 70 H146 L100 194 H84 Z" fill="#ffffff"/>
+  <!-- The sparkle, with a gap in the tile's color round it. -->
+  <path d="M198 32 Q204.5 63.5 236 70 Q204.5 76.5 198 108 Q191.5 76.5 160 70 Q191.5 63.5 198 32 Z"
+        fill="#12293e" stroke="#12293e" stroke-width="16" stroke-linejoin="round"/>
+  <path d="M198 32 Q204.5 63.5 236 70 Q204.5 76.5 198 108 Q191.5 76.5 160 70 Q191.5 63.5 198 32 Z" fill="#ffffff"/>
+</svg>

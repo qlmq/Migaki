@@ -1,0 +1,21 @@
+[project]
+name = "studio"
+version = "0.1.0"
+description = "Video processing queue: jobs made of tasks (AviSynth / ffmpeg, super-resolution, your own commands)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "docs/THIRD_PARTY_NOTICES.md"]
+requires-python = ">=3.15"
+dependencies = [
+    "pyside6-essentials>=6.12",
+    "python-dotenv>=1.0",
+]
+
+[dependency-groups]
+# Only for tools/make_icon.py (renders the SVG icon to .png / .ico).
+dev = ["pillow>=11"]
+
+[tool.uv]
+# Started as "python -m studio" from the repository (see make-shortcut.bat);
+# not installed as a package.
+package = false
