@@ -12,8 +12,8 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QDoubleValidator, QIntValidator
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMenu, QScrollArea,
-    QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFileDialog, QLabel, QLineEdit, QMenu, QScrollArea, QSizePolicy,
+    QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from studio.grouped_choice import arranged_items, preset_arrangement
@@ -154,20 +154,6 @@ class Field(QObject):
             self._text_finished()
 
 
-class _CheckLabel(QLabel):
-    """Label beside a check box in a shared row: clicking it toggles the box."""
-
-    def __init__(self, text: str, check: QCheckBox, parent: QWidget):
-        super().__init__(text, parent)
-        self.check = check
-
-    def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self.check.isEnabled() \
-                and self.rect().contains(event.position().toPoint()):
-            self.check.click()
-        super().mouseReleaseEvent(event)
-
-
 class FlashVSREditor(TaskEditor):
     """The Processing page (a preset row and the option groups) and the Encoding page
     (``params.PAGES``), each scrolling on its own."""
@@ -223,45 +209,16 @@ class FlashVSREditor(TaskEditor):
             self.pages.addWidget(scroll)
 
         first_column: list[QLabel] = []
-        # Shared rows: row title -> (its title label, the row's layout, its options).
-        self.rows: dict[str, tuple[QLabel, QHBoxLayout, list[str]]] = {}
-        self.pairs: dict[str, QWidget] = {}   # a shared row's option -> its box and label
         for option in OPTIONS:
             group = groups[option.group]
             field = Field(option, group.body)
             field.edited.connect(lambda value, key=option.key: self._edited(key, value))
             field.widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-            if option.row:
-                # Several check boxes on one line, each with its label after it.
-                label = _CheckLabel(tr(option.label), field.check, group.body)
-                if option.row not in self.rows:
-                    title = QLabel(tr(option.row), group.body)
-                    holder = QWidget(group.body)
-                    line = QHBoxLayout(holder)
-                    line.setContentsMargins(0, 0, 0, 0)
-                    line.setSpacing(16)
-                    group.add_row(title, holder, Qt.AlignmentFlag.AlignLeft)
-                    self.rows[option.row] = (title, line, [])
-                    first_column.append(title)
-                title, line, keys = self.rows[option.row]
-                # Each box with its label in one widget, hidden together (no gap is left).
-                pair = QWidget(line.parentWidget())
-                pair_line = QHBoxLayout(pair)
-                pair_line.setContentsMargins(0, 0, 0, 0)
-                pair_line.setSpacing(4)
-                field.widget.setParent(pair)
-                label.setParent(pair)
-                pair_line.addWidget(field.widget)
-                pair_line.addWidget(label)
-                line.addWidget(pair)
-                self.pairs[option.key] = pair
-                keys.append(option.key)
-            else:
-                label = QLabel(tr(option.label), group.body)
-                group.add_row(label, field.widget, Qt.AlignmentFlag.AlignLeft
-                              if option.kind in ("bool", "choice", "int", "float")
-                              else Qt.AlignmentFlag(0))
-                first_column.append(label)
+            label = QLabel(tr(option.label), group.body)
+            group.add_row(label, field.widget, Qt.AlignmentFlag.AlignLeft
+                          if option.kind in ("bool", "choice", "int", "float")
+                          else Qt.AlignmentFlag(0))
+            first_column.append(label)
             label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             label.customContextMenuRequested.connect(
                 lambda pos, key=option.key, lab=label: self._label_menu(key, lab, pos))
@@ -315,9 +272,8 @@ class FlashVSREditor(TaskEditor):
             field.show_value(values.get(option.key, option.default), values)
             # As the other tasks' pages: what does not apply is hidden, also read-only.
             applies = option.is_enabled(values)
-            for widget in (field.widget, label, self.pairs.get(option.key)):
-                if widget is not None:
-                    widget.setVisible(applies)
+            field.widget.setVisible(applies)
+            label.setVisible(applies)
             field.widget.setEnabled(editable)
             label.setEnabled(editable)
             if applies:
@@ -326,10 +282,6 @@ class FlashVSREditor(TaskEditor):
             theme.themed_text(label, theme.CHANGED_MARK
                               + tr(option.label) if differs else tr(option.label))
             marked = marked or differs
-        for title, line, keys in self.rows.values():
-            visible = any(not self.labels[key].isHidden() for key in keys)
-            title.setVisible(visible)
-            line.parentWidget().setVisible(visible)
         for group, section in self.groups.items():
             section.setVisible(group in shown)
         titles = [text + (" ●" if changed else "") for text, changed in (

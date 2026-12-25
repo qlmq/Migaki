@@ -97,8 +97,16 @@ def needed_checks() -> None:
         task_type = REGISTRY.get(task)
         return task_type.memory_needed({**task_type.default_values(), **values})
 
-    check("needed: FlashVSR+ at 4K as measured (39)", 38 < needed("flashvsr") < 41,
-          str(needed("flashvsr")))
+    # Its RAM and GPU memory at 1080p and 4K (docs/performance.md), in GiB without the encoder.
+    presets = REGISTRY.get("flashvsr").presets
+    off = {f"{size}: {name}": needed("flashvsr", **{**presets.values(f"{size}: {name}"),
+                                                    "codec": "libx264"})
+           - encoding.memory_needed({"codec": "libx264", "height": height}) - own
+           for name, sizes in {"Quality": (19.3, 36.1), "Balanced": (10.9, 21.5),
+                               "Performance": (13.1, 18.4)}.items()
+           for (size, height), own in zip((("FHD", 1080), ("4K", 2160)), sizes)}
+    check("needed: FlashVSR+: near what each preset takes",
+          all(abs(value) < 4 for value in off.values()), str(off))
     check("needed: more for SVT-AV1, less for 1080p", needed("flashvsr", codec="libsvtav1")
           > needed("flashvsr") + 5 and needed("flashvsr", height=1080) < needed("flashvsr") - 10)
     check("needed: every engine at a height, more the larger", all(
@@ -185,11 +193,12 @@ def window_checks(app) -> None:
     quick = output_as(Job(inputs=[str(CLIP)], tasks=[wait()]), "quick")
     window.model.add([quick, upscale])
 
-    pretend(37.5, 87.9)
+    needed = engine.memory_needed(upscale.tasks[0].values)
+    pretend(needed - 2, 87.9)
     window._start()
     check("start: asked when less is free than a waiting job takes, No: not started",
           len(asked) == 1 and runs == [] and all(part in asked[0] for part in (
-              "38 GB of 88 GB", "about 40 GB", "FlashVSR+")), str(asked))
+              f"{needed - 2:.0f} GB of 88 GB", f"about {needed:.0f} GB", "FlashVSR+")), str(asked))
     answer[0] = QMessageBox.StandardButton.Yes
     window._start()
     check("start: Yes: started", len(asked) == 2 and runs == [None])

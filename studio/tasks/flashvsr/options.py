@@ -53,7 +53,6 @@ class Option:
     ram: str = ""
     requires: str = ""
     cli: str = ""               # command-line text shown when it is not just the flag
-    row: str = ""               # check boxes with the same row title share one line
     enabled: Callable[[dict], bool] | None = None
     resets: tuple = ()          # options put back to their default when this one changes
 
@@ -96,13 +95,26 @@ def _split(values: dict) -> str:
     return values.get("split", "none")
 
 
-def _prefetching(values: dict) -> bool:
-    """KV prefetch: split frames, from pinned host memory (FlashVSR+ ignores it without)."""
-    return _tiled(values) and bool(values.get("pin_host_memory"))
-
-
 def _tiled(values: dict) -> bool:
     return _split(values) != "none"
+
+
+def _plain_decoder(values: dict) -> bool:
+    """Without a decoder kernel (with one, FlashVSR+ ignores the Tiny Decoder's own options)."""
+    return values.get("decoder_kernel", "none") == "none"
+
+
+# What FlashVSR+ takes when these are not given, by the other options.
+AUTOMATIC: dict[str, Callable[[dict], int]] = {
+    "decoder_tile_height": lambda v: 1152 if _plain_decoder(v) else 0,
+    "decoder_tile_width": lambda v: 2048 if _plain_decoder(v) else 0,
+    "ffn_chunk_tokens": lambda v: 16384 if v.get("dit_quant") == "int8"
+    else 32768 if _split(v) == "full_frame" else 0,
+}
+
+
+def _automatic(key: str) -> Callable[[dict], str]:
+    return lambda values: tr("Automatic ({value})").format(value=AUTOMATIC[key](values))
 
 
 # Group titles, in display order (every group starts expanded).
@@ -157,91 +169,59 @@ OPTIONS: tuple[Option, ...] = (
            speed="16: input decoding about 7% slower (a small part of the total)",
            vram=NEGLIGIBLE, ram="16: the buffered input frames take twice the memory"),
     # -- speed & precision ----------------------------------------------------
+    Option("dit_dtype", "DiT precision", "Speed & precision", "choice", "bf16", "--dit-dtype",
+           choices=("fp16", "bf16"),
+           choice_labels={"fp16": "fp16", "bf16": "bf16 (original)"},
+           description="Working precision of the DiT, also of what its quantized layers take in "
+                       "and give out. Without a decoder kernel the Tiny Decoder has it too.",
+           quality="vs an FP32 DiT: fp16 57.7 dB, bf16 43.2 dB",
+           speed="fp16: 4K Quality about 27% faster; with W4A4 layers slower (4K Performance "
+                 "13%)",
+           vram=NOT_MEASURED, ram=NO_CHANGE),
     Option("dit_quant", "DiT quantization", "Speed & precision", "choice", "none",
-           "--dit-quant", choices=("none", "fp8", "int8", "w4a4"),
-           choice_labels={"none": "none (original)", "fp8": "FP8", "int8": "INT8",
-                          "w4a4": "W4A4 (INT4)"},
+           "--dit-quant", choices=("none", "int8", "w4a4"),
+           choice_labels={"none": "none (original)", "int8": "INT8", "w4a4": "W4A4 (INT4)"},
            description="Run the DiT's 240 large Linear layers as quantized matrix "
                        "multiplications. int8 uses comfy-kitchen INT8 kernels (with rotation); "
-                       "fp8 uses e4m3; w4a4 uses INT4 weights and activations (visibly noisier).",
-           quality="int8: PSNR about 47 dB, fp8: about 46 dB (vs BF16); "
-                   "w4a4: 37.7 dB vs int8",
-           speed="int8: about 17% faster, fp8: about 7%; w4a4: its matrix multiplications "
-                 "are 10-15% faster than int8",
-           vram="About 1.2 GiB less (w4a4: smaller weights, not measured)", ram=NO_CHANGE,
-           requires="int8: comfy-kitchen; fp8: RTX 40 or newer; w4a4: RTX 30 or newer"),
+                       "w4a4 uses INT4 weights and activations (visibly noisier).",
+           quality="vs an FP32 DiT: int8 50.8 dB in fp16 and 42.4 dB in bf16; w4a4 29.9 dB",
+           speed="int8: about 15% faster; w4a4: about 6% faster than int8",
+           vram="At least 1.2 GiB less", ram=NO_CHANGE,
+           requires="int8: comfy-kitchen; w4a4: RTX 30 or newer"),
     Option("attn_kernel", "Attention kernel", "Speed & precision", "choice", "auto",
            "--attn-kernel",
-           choices=("auto", "sdpa", "block_sparse", "triton_block_sparse", "sol_attn",
-                    "sage_block_sparse"),
-           description="Stream attention backend. sage_block_sparse keeps the trained "
-                       "attention masks and runs Q·K in INT8 and P·V in FP16 (Triton). "
-                       "sol_attn is experimental: it ignores the trained masks.",
-           quality="sage_block_sparse: PSNR about 50 dB; sol_attn: 39.9 dB",
-           speed="sage_block_sparse: DiT about 12% faster at 4K; sol_attn: no gain",
-           vram=NEGLIGIBLE, ram=NO_CHANGE,
-           requires="sage_block_sparse: Triton; sol_attn: comfy-kitchen"),
-    Option("fast_norm", "Fast normalization", "Speed & precision", "bool", False,
-           "--fast-norm", negatable=True,
-           description="Run the DiT's RMSNorm as one Triton kernel. With INT8 DiT layers, the "
-                       "LayerNorm + modulation and the FFN's GELU are also fused into the INT8 "
-                       "quantizers.",
-           quality="PSNR about 46 dB vs the exact RMSNorm (the INT8 quantization itself "
-                   "becomes more accurate)",
-           speed="About 7% faster; with INT8 layers the DiT another 5%",
-           vram=NO_CHANGE, ram=NO_CHANGE, requires="Triton"),
-    Option("decoder_fusion", "cuDNN fusion", "Speed & precision", "bool", False,
-           "--decoder-fusion", negatable=True, row="Decoder",
-           description="Run the Tiny Decoder's conv + ReLU and conv + residual + ReLU as fused "
-                       "cuDNN calls.",
-           quality="Not bit-identical; slightly closer to FP32",
-           speed="Decoder about 13% faster", vram=NO_CHANGE, ram=NO_CHANGE),
-    Option("decoder_tensorrt", "TensorRT", "Speed & precision", "bool", False,
-           "--decoder-tensorrt", negatable=True, row="Decoder",
-           description="Run the Tiny Decoder through a TensorRT FP16 engine. The engine for "
-                       "each decoder tile size is built once (about a minute) and cached in "
-                       "ckpts/tensorrt.",
-           quality="Decodes in FP16 (as Decoder precision fp16)",
-           speed="Decoder about 27% faster",
-           vram="Engine about 0.06 GiB", ram=NO_CHANGE, requires="the tensorrt package"),
-    Option("decoder_int8", "INT8 MemBlocks", "Speed & precision", "bool", False,
-           "--decoder-int8", negatable=True, row="Decoder",
-           enabled=lambda v: bool(v.get("decoder_tensorrt")),
-           description="Run the decoder's MemBlock convolutions (its three lower-resolution "
-                       "levels) as INT8. The first job measures the activation ranges and "
-                       "decodes in FP16; INT8 engines are built and used from the next job on.",
-           quality="PSNR 52.4 dB vs the FP16 decoder",
-           speed="8-9% faster overall", vram=NO_CHANGE, ram=NO_CHANGE,
-           requires="--decoder-tensorrt"),
-    Option("decoder_int8_all", "INT8 all layers", "Speed & precision", "bool", False,
-           "--decoder-int8-all", negatable=True, row="Decoder",
-           enabled=lambda v: bool(v.get("decoder_tensorrt")),
-           description="Run every decoder convolution as INT8, including the full-resolution "
-                       "layers (visibly softer). Calibrated like INT8 MemBlocks, with its own "
-                       "ranges and engines.",
-           quality="PSNR 39.6 dB vs INT8 MemBlocks (32.5 dB vs FP32)",
-           speed=NOT_MEASURED, vram=NO_CHANGE, ram=NO_CHANGE,
-           requires="--decoder-tensorrt"),
-    Option("decoder_dtype", "Decoder precision", "Speed & precision", "choice", "bf16",
-           "--decoder-dtype", choices=("fp16", "bf16"),
-           choice_labels={"fp16": "fp16", "bf16": "bf16 (original)"},
-           description="Tiny Decoder precision. TensorRT always decodes in fp16.",
-           quality="fp16: much closer to an FP32 decode",
-           speed=NO_CHANGE, vram=NO_CHANGE, ram=NO_CHANGE),
+           choices=("auto", "sdpa", "block_sparse", "triton_block_sparse", "fp16_block_sparse",
+                    "int8_block_sparse"),
+           description="Stream attention backend. int8_block_sparse computes in INT8 and keeps "
+                       "the KV caches in INT8 too; fp16_block_sparse is what auto picks with "
+                       "the DiT in fp16.",
+           quality="Error vs FP32: fp16_block_sparse 0.0007-0.0016, block_sparse "
+                   "0.0014-0.0018, int8_block_sparse 0.008-0.012",
+           speed="Attention vs block_sparse: int8_block_sparse 2.9 times as fast, "
+                 "fp16_block_sparse 1.6 times",
+           vram=NOT_MEASURED, ram="int8_block_sparse: half for the KV caches",
+           requires="fp16_block_sparse: DiT precision fp16"),
+    Option("decoder_kernel", "Decoder kernel", "Speed & precision", "choice", "none",
+           "--decoder-kernel", choices=("none", "fp16", "int8"),
+           choice_labels={"none": "none (original)", "fp16": "fp16", "int8": "int8"},
+           description="Run the Tiny Decoder on FlashVSR+'s own convolution kernels, made from "
+                       "its FP32 weights; a frame of any size in one piece (no sub-tiles).",
+           quality="vs an FP32 decode: fp16 70.1 dB, int8 45.9 dB, none 51.3 dB",
+           speed="Decoder: fp16 about 2.5 times, int8 about 4 times as fast",
+           vram="Less: about 1 GiB of workspace, also at 4K", ram=NO_CHANGE,
+           requires="RTX 30 or newer"),
     Option("lq_proj_dtype", "LQ projection precision", "Speed & precision", "choice", "bf16",
            "--lq-proj-dtype", choices=("fp16", "bf16", "int8", "int4"),
-           choice_labels={"fp16": "fp16", "bf16": "bf16 (original)",
-                          "int8": "int8 (convolutions only)",
-                          "int4": "int4 (convolutions only, W4A4)"},
-           description="Precision of the LQ projection (the input-side convolutions). fp16 "
-                       "also takes the input pixels without rounding them to bf16. int8 is fp16 "
-                       "with the two convolutions as INT8 matrix multiplications, int4 as INT4 "
-                       "ones (like --dit-quant w4a4).",
-           quality="fp16: closer to FP32 (final output 58.3 vs 57.8 dB); int8: PSNR 48.5 dB "
-                   "vs fp16; int4: PSNR 45.4 dB vs int8",
-           speed="fp16: no change; int8: 7-8% faster overall; int4: about 1.5-2% faster "
-                 "than int8",
-           vram=NEGLIGIBLE, ram=NO_CHANGE, requires="int8, int4: Triton"),
+           choice_labels={"fp16": "fp16", "bf16": "bf16 (original)", "int8": "int8",
+                          "int4": "int4 (W4A4)"},
+           description="Precision of the LQ projection (the input-side convolutions). fp16 and "
+                       "int8 run on FlashVSR+'s own convolution kernels, int4 as INT4 matrix "
+                       "multiplications (like --dit-quant w4a4). All but bf16 take the input "
+                       "pixels without rounding them to bf16.",
+           quality="Error vs FP32: fp16 0.0003, int8 0.003, int4 0.04-0.05",
+           speed="The projection vs bf16: fp16 1.6 times, int8 3 times, int4 about 3.5 times "
+                 "as fast",
+           vram=NEGLIGIBLE, ram=NO_CHANGE),
     # -- color correction -----------------------------------------------------
     Option("color_correction", "Color correction", "Color correction", "bool", False, "--cf",
            negatable=True, cli="--cf / --no-color-correction",
@@ -276,7 +256,7 @@ OPTIONS: tuple[Option, ...] = (
                        "Both splits keep every layer's KV cache in host RAM between chunks.",
            quality="Full frame: one piece, more coherent; tiles: blended seams (none seen in "
                    "tests)",
-           speed="Tiles about 8% faster than full frame at 4K",
+           speed="4K: tiles about 4% faster than full frame with W4A4 layers, 1% with INT8",
            vram="Both fit 4K in 16 GB",
            ram="KV caches in RAM"),
     Option("tile_auto", "Automatic tile size", "Frame split", "bool", False, "--tile-auto",
@@ -310,44 +290,35 @@ OPTIONS: tuple[Option, ...] = (
            quality="More overlap blends seams over a wider band",
            speed="More overlap processes more pixels (often no change)",
            vram=NO_CHANGE, ram=NO_CHANGE),
-    Option("decoder_tile_height", "Decoder tile height", "Frame split", "int", 1152,
-           "--decoder-tile-height", enabled=_tiled,
+    Option("decoder_tile_height", "Decoder tile height", "Frame split", "int", None,
+           "--decoder-tile-height", nullable=True, enabled=_tiled,
+           placeholder=_automatic("decoder_tile_height"),
            description="Decode regions taller than this in overlapping sub-tiles to bound the "
-                       "decoder's VRAM; a multiple of 128, 0 = no sub-tiles.",
+                       "decoder's VRAM; a multiple of 128, 0 = no sub-tiles (then the width "
+                       "too).",
            quality="Slightly different sub-tile layout",
-           speed="Larger sub-tiles were not faster",
-           vram="Larger sub-tiles take more (2176x3840: +2.6-3.5 GiB)", ram=NO_CHANGE),
-    Option("decoder_tile_width", "Decoder tile width", "Frame split", "int", 2048,
-           "--decoder-tile-width", enabled=_tiled,
-           description="Decoder sub-tile width; see Decoder tile height. 3840 ran out of VRAM."),
+           speed="Larger sub-tiles were not faster; with a decoder kernel any sub-tiles are "
+                 "slower",
+           vram="Larger sub-tiles take more (2176x3840: +2.6-3.5 GiB; not with a decoder "
+                "kernel)", ram=NO_CHANGE),
+    Option("decoder_tile_width", "Decoder tile width", "Frame split", "int", None,
+           "--decoder-tile-width", nullable=True, enabled=_tiled,
+           placeholder=_automatic("decoder_tile_width"),
+           description="Decoder sub-tile width; see Decoder tile height. Without a decoder "
+                       "kernel 3840 ran out of VRAM."),
     Option("decoder_tile_overlap", "Decoder tile overlap", "Frame split", "int", 128,
            "--decoder-tile-overlap", enabled=_tiled,
            description="Minimum decoder sub-tile overlap in pixels, a multiple of 8.",
            quality="More overlap blends seams over a wider band",
            speed="More overlap decodes more pixels", vram=NO_CHANGE, ram=NO_CHANGE),
     # -- memory ---------------------------------------------------------------
-    Option("pin_host_memory", "Pinned host memory", "Memory", "bool", True,
-           "--pin-host-memory", negatable=True, enabled=_tiled,
-           description="With a frame split, keep the caches parked in host RAM in page-locked "
-                       "memory for faster transfers.",
-           quality=SAME, speed="Off: slower transfers", vram=NO_CHANGE,
-           ram="Page-locked memory cannot be swapped out"),
     Option("kv_prefetch", "KV prefetch", "Memory", "bool", False, "--kv-prefetch",
-           negatable=True, enabled=_prefetching,
+           negatable=True, enabled=_tiled,
            description="With a frame split, copy the next layer's KV cache to the GPU while "
                        "the current layer computes.",
            quality=SAME,
-           speed="4K Balanced: 6% faster; 4K Performance: about 3%; 4K Quality: 2-3%. Slower "
-                 "when VRAM is tight",
-           vram="About 1 GiB more (GPU memory with AV1 NVENC: 4K Balanced 12.3 -> 13.6 GiB)",
-           ram=NO_CHANGE),
-    Option("kv_resident_layers", "GPU-resident KV layers", "Memory", "int", 0,
-           "--kv-resident-layers", enabled=_tiled,
-           description="With a frame split, keep the KV caches of the first N DiT layers (of "
-                       "30) on the GPU instead of host RAM.",
-           quality=SAME, speed="Not faster (prefetch already hides the transfers)",
-           vram="More per layer (4 layers ran out of VRAM on long videos)",
-           ram="Less per layer"),
+           speed="4K: a few % faster (Quality 2-3%); FHD: no gain. Slower when VRAM is tight",
+           vram="Up to about 1 GiB more", ram=NO_CHANGE),
     Option("decoder_mem_resident", "GPU-resident decoder memory", "Memory", "str", "auto",
            "--decoder-mem-resident", enabled=_tiled,
            description="With a frame split, keep the decoder's temporal memory on the GPU "
@@ -356,16 +327,17 @@ OPTIONS: tuple[Option, ...] = (
                        "encoder, the desktop and other programs, stays below 90% of its memory.",
            quality=SAME,
            speed="All sub-tiles: 4K +2 to 5%, FHD +3 to 4%",
-           vram="0.5 GiB per sub-tile with 4K tiles, 0.7 GiB at 4K full frame and FHD. auto "
-                "gives it back when the GPU fills up; all at 4K full frame runs out of VRAM "
-                "with the AV1 NVENC encoder (2.2 GiB)",
+           vram="0.5 GiB per sub-tile with 4K tiles, 0.7 GiB at 4K full frame and FHD; with a "
+                "decoder kernel 2.6 GiB (fp16) or 1.3 GiB (int8) for a whole 4K frame. auto "
+                "gives it back when the GPU fills up",
            ram="Less by the same amount"),
     Option("ffn_chunk_tokens", "FFN token chunk", "Memory", "int", None, "--ffn-chunk-tokens",
-           nullable=True, placeholder="Automatic (32768 for full frame, else 0 = whole)",
+           nullable=True, placeholder=_automatic("ffn_chunk_tokens"),
            description="Run the DiT's FFN in slabs of this many tokens to bound VRAM; 0 = "
                        "whole (original).",
            quality="BF16 slabs differ slightly (PSNR about 58 dB); identical with INT8 layers",
-           speed="Whole is a few % faster", vram="Slabs take less (needed for full frame)",
+           speed="INT8 layers: 16384 is a few % faster than whole; others: whole is",
+           vram="Slabs take less (needed for full frame)",
            ram=NO_CHANGE),
     Option("decode_every", "Decode every", "Memory", "str", "auto", "--decode-every",
            enabled=lambda v: _split(v) == "none",
@@ -390,27 +362,25 @@ OPTIONS: tuple[Option, ...] = (
            "--sparse-topk-ratio",
            description="How many key blocks the 5 original (sparse) layers attend to, in "
                        "spatial-grid units.",
-           quality="Smaller changes the output (1.5: PSNR 59 dB)",
-           speed="1.5: DiT about 6% faster (4K Performance)",
+           quality="Smaller changes the output (1.5: 40.3 dB vs an FP32 DiT)",
+           speed="1.5: about 1% faster at 4K",
            vram=NO_CHANGE, ram=NO_CHANGE),
     Option("cross_attn_dedup", "Deduplicate prompt", "Attention range", "bool", False,
            "--cross-attn-dedup", negatable=True,
            description="Cross-attention attends to each distinct prompt token once: the 451 "
                        "identical padding tokens become one key weighted by their count (64 "
                        "keys instead of 512).",
-           quality="The same math, but rounding differs: PSNR 52.4 dB",
-           speed="About 1.5% faster (4K: Fastest)", vram=NEGLIGIBLE, ram=NO_CHANGE),
+           quality="The same math, but rounding differs (4K Balanced as close to an FP32 DiT "
+                   "as without it)",
+           speed="1-2% faster", vram=NEGLIGIBLE, ram=NO_CHANGE),
     Option("kv_cache_blocks", "KV cache blocks", "Attention range", "int", 3,
            "--kv-cache-blocks",
            description="Temporal KV cache length of the 5 original layers, in 2-frame latent "
                        "blocks.",
-           quality="Smaller changes the output (1: no visible difference on long videos)",
-           speed="1: a few % faster", vram=NO_CHANGE, ram="1: about 3 GiB less"),
-    Option("sliding_local_range", "Sliding local range", "Attention range", "int", 3,
-           "--sliding-local-range",
-           description="Spatial window of the 25 replacement (sliding) layers.",
-           quality="Smaller changes the output", speed="About 2% (within the noise)",
-           vram=NO_CHANGE, ram=NO_CHANGE),
+           quality="Smaller changes the output (1: 38.5 dB vs an FP32 DiT, no visible "
+                   "difference on long videos)",
+           speed="1: 5-6% faster at 4K, 1-3% at FHD", vram=NO_CHANGE,
+           ram="1: about 3 GiB less (half of that with int8_block_sparse)"),
     # -- temporal -------------------------------------------------------------
     Option("temporal_compression", "Temporal compression", "Temporal", "choice", 4,
            "--temporal-compression", choices=(4, 2, 1),
@@ -440,11 +410,12 @@ OPTIONS: tuple[Option, ...] = (
            quality=NOT_MEASURED, speed="generic: slower", vram=NOT_MEASURED, ram=NO_CHANGE),
     Option("tiny_decoder_mode", "Tiny Decoder mode", "Advanced", "choice", "auto",
            "--tiny-decoder-mode", choices=("auto", "serial", "parallel"),
+           enabled=_plain_decoder,
            description="Tiny Decoder execution strategy; serial uses less workspace memory.",
            quality=SAME, speed=NOT_MEASURED,
            vram="serial: less; parallel ran out of VRAM at 4K", ram=NO_CHANGE),
     Option("tiny_decoder_channels_last", "Channels-last decoder", "Advanced", "bool", True,
-           "--tiny-decoder-channels-last", negatable=True,
+           "--tiny-decoder-channels-last", negatable=True, enabled=_plain_decoder,
            description="Store the Tiny Decoder's convolutions in channels-last layout.",
            quality=NOT_MEASURED, speed=NOT_MEASURED, vram=NOT_MEASURED, ram=NO_CHANGE),
     Option("extra_args", "Extra arguments", "Advanced", "str", "",
@@ -454,14 +425,48 @@ OPTIONS: tuple[Option, ...] = (
 
 OPTION_BY_KEY = {option.key: option for option in OPTIONS}
 
+# FlashVSR+'s options until 2026-12-25; ``upgraded`` reads them.
+REMOVED = ("decoder_tensorrt", "decoder_int8", "decoder_int8_all", "decoder_fusion",
+           "decoder_dtype", "fast_norm", "pin_host_memory", "kv_resident_layers",
+           "sliding_local_range")
+
+
 def default_values() -> dict:
     return {option.key: option.default for option in OPTIONS}
+
+
+def upgraded(values: dict) -> dict:
+    """Values of an earlier version in today's options: what comes closest where FlashVSR+
+    no longer has the same (the other values stay, so this is not today's preset)."""
+    values = dict(values)
+    if values.pop("serial_tiny_decoder", False) is True:    # until 2026-12-22, a shorthand
+        values["tiny_decoder_mode"] = "serial"
+    old = {key: values.pop(key) for key in REMOVED if key in values}
+    if not old:
+        return values
+    if old.get("decoder_tensorrt") and (old.get("decoder_int8") or old.get("decoder_int8_all")):
+        kernel = "int8"
+    elif old.get("decoder_tensorrt") or old.get("decoder_fusion") \
+            or old.get("decoder_dtype") == "fp16":
+        kernel = "fp16"
+    else:
+        kernel = "none"
+    values = {"decoder_kernel": kernel, "dit_dtype": "bf16", **values}
+    # Its defaults then; given to a decoder kernel they would cut the frame for nothing.
+    for key, size in (("decoder_tile_height", 1152), ("decoder_tile_width", 2048)):
+        if values.get(key) == size:
+            values[key] = None
+    for key, was, now in (("attn_kernel", "sage_block_sparse", "int8_block_sparse"),
+                          ("attn_kernel", "sol_attn", "auto"), ("dit_quant", "fp8", "int8")):
+        if values.get(key) == was:
+            values[key] = now
+    return values
 
 
 def saved_value_problems(values: dict, keys=None) -> list[str]:
     """Why ``values`` saved in a state file cannot be used by this version:
     unknown options (``keys`` limits the allowed ones), wrong types and
-    choices that are not offered. Nothing is converted from older formats."""
+    choices that are not offered. Older ones go through ``upgraded`` first."""
     if not isinstance(values, dict):
         return [tr("The settings are not a dictionary")]
     allowed = OPTION_BY_KEY if keys is None else keys
@@ -551,6 +556,13 @@ def validate(values: dict) -> list[str]:
     problems = []
     if values.get("height") is None and values.get("width") is None:
         problems.append(tr("Set the height or the width"))
+    if values.get("attn_kernel") == "fp16_block_sparse" and values.get("dit_dtype") != "fp16":
+        problems.append(tr("The attention kernel fp16_block_sparse needs the DiT precision fp16"))
+    if _tiled(values):
+        height, width = (AUTOMATIC[key](values) if values.get(key) is None else values[key]
+                         for key in ("decoder_tile_height", "decoder_tile_width"))
+        if (height == 0) != (width == 0):       # FlashVSR+ refuses it
+            problems.append(tr("Set both the decoder tile height and width, or both to 0"))
     if values.get("extra_args"):
         try:
             split_extra(values["extra_args"])

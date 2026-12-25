@@ -162,14 +162,16 @@ def main() -> int:
             problems.append(f"task option {option.flag} is not in the CLI parser")
     # Every non-default value must round-trip through the real parser.
     values = options.default_values()
-    values.update(height=2160, split="tile", color_correction=True, fast_norm=True,
+    values.update(height=2160, split="tile", color_correction=True, dit_dtype="fp16",
+                  decoder_tile_height=0, decoder_tile_width=0,
                   codec="libx265", libx265_quality=14.0, libx265_params="aq-mode=3", seed=7,
                   preset="4K: Balanced", encode_preset="AV1 NVENC",
                   extra_args="--video-threads 8")
     values = {**encode.DEFAULTS, **values}
     parsed = parser.parse_args(options.to_args(values, "in.mp4", "C:/out dir/x.mp4",
                                                encode.to_args(values)))
-    expected = {"height": 2160, "tile": True, "color_correction": True, "fast_norm": True,
+    expected = {"height": 2160, "tile": True, "color_correction": True, "dit_dtype": "fp16",
+                "decoder_tile_height": 0, "decoder_tile_width": 0,
                 "video_codec": "libx265", "video_preset": "slow", "video_quality": 14.0,
                 "x265_params": "aq-mode=3", "output": "C:/out dir/x.mp4", "seed": 7,
                 "input": "in.mp4", "video_threads": 8}

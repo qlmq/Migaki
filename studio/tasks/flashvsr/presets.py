@@ -15,20 +15,22 @@ from pathlib import Path
 from studio.data_files import set_aside, write_json
 from studio.paths import task_data_dir
 
-from .options import default_values, diff_from_defaults, sanitize, saved_value_problems
+from .options import (
+    default_values, diff_from_defaults, sanitize, saved_value_problems, upgraded,
+)
 from .text import tr
 
 TYPE_ID = "flashvsr"
 
 
-def _saved_values(values: dict, defaults: dict | None, keys=None) -> dict:
+def _saved_values(values: dict, defaults: dict | None) -> dict:
     """Values stored as differences from ``defaults``, those of the version
     that saved them, as differences from today's: an option left at a default
-    that has changed since keeps the value it had."""
+    that has changed since keeps the value it had, one that FlashVSR+ no longer
+    has becomes what replaced it."""
     today = default_values()
-    changed = {key: value for key, value in (defaults or {}).items()
-               if key in today and value != today[key] and (keys is None or key in keys)}
-    return {**changed, **values}
+    return {key: value for key, value in upgraded({**(defaults or {}), **values}).items()
+            if key in values or (key in today and value != today[key])}
 
 
 # ---------------------------------------------------------------------------
@@ -37,65 +39,51 @@ def _saved_values(values: dict, defaults: dict | None, keys=None) -> dict:
 # has the app's shared encoding presets, chosen and applied independently.
 # ---------------------------------------------------------------------------
 
-# The CLI defaults match the original FlashVSR+. "Quality" presets add only
-# what never degrades the output (4K in one piece with --full-frame: about
-# 12 GiB of GPU memory with AV1 NVENC, 28 GiB of RAM), the
-# fused / FP16 Tiny Decoder and FP16 LQ projection (closer to FP32 than the
-# original BF16) and 16-bit input for 10/12-bit sources. "Performance" presets add the
-# options that trade a little accuracy for speed: fast-norm, INT8 DiT layers,
-# the TensorRT decoder with INT8 MemBlocks (falls back to PyTorch without
-# tensorrt) and INT8 LQ projection convolutions.
-_LOSSLESS = {"color_correction": True, "input_depth": "auto",
-             "decoder_fusion": True, "decoder_dtype": "fp16", "lq_proj_dtype": "fp16"}
-_PERFORMANCE = {"fast_norm": True, "dit_quant": "int8", "decoder_tensorrt": True,
-                "decoder_int8": True, "lq_proj_dtype": "int8",
-                "attn_kernel": "sage_block_sparse", "kv_cache_blocks": 1}
-# "Balanced" (between the two): the Performance options that cost the least
-# accuracy for their speed; at 4K with the whole frame in one piece (no tiles;
-# more coherent, about 8% slower than tiles) and with KV prefetch (6% faster;
-# 13.6 GiB of GPU memory with AV1 NVENC. Not in "4K: Quality": 2-3% for
-# 14.1 GiB). Left out: fast-norm (PSNR 46 dB for 6-7%), INT8 LQ projection
-# (48.5 dB for 7-8%) and the shorter KV cache.
-_BALANCED = {"dit_quant": "int8", "decoder_tensorrt": True, "decoder_int8": True,
-             "attn_kernel": "sage_block_sparse"}
-# "Fastest": everything that makes it faster, whatever it costs in quality
-# (all of it visible): W4A4 DiT layers, every decoder convolution in INT8 and
-# a smaller top-k budget for the 5 sparse attention layers and the prompt's
-# padding tokens attended to as one in cross-attention, and W4A4 LQ
-# projection convolutions.
-_FASTEST = {**_PERFORMANCE, "dit_quant": "w4a4", "decoder_int8_all": True,
-            "sparse_topk_ratio": 1.5, "cross_attn_dedup": True, "lq_proj_dtype": "int4"}
+# The CLI defaults match the original FlashVSR+. Decided 2026-12-25 with FlashVSR+'s
+# kernels; the speeds, memory and quality of each are in its docs/performance.md.
+_COMMON = {"color_correction": True, "input_depth": "auto"}     # 16 bits for 10/12-bit sources
+# "Quality": only what is at least as close to an FP32 run as the original BF16. No KV
+# prefetch at 4K: 2-3% for about 0.8 GiB of GPU memory.
+_QUALITY = {**_COMMON, "dit_dtype": "fp16", "decoder_kernel": "fp16", "lq_proj_dtype": "fp16"}
+# "Balanced": INT8 for everything it can be used for, still closer to FP32 than the original
+# (the DiT stays in FP16 between its INT8 layers).
+_BALANCED = {**_COMMON, "dit_dtype": "fp16", "dit_quant": "int8",
+             "attn_kernel": "int8_block_sparse", "decoder_kernel": "int8",
+             "lq_proj_dtype": "int8", "cross_attn_dedup": True}
+# "Performance": a little rougher (thin lines and patterns): INT4 for the DiT and the LQ
+# projection, a shorter KV cache and a smaller top-k budget for the 5 sparse attention
+# layers. The DiT stays in BF16: with W4A4 layers FP16 is 13% slower and no closer.
+_PERFORMANCE = {**_COMMON, "dit_quant": "w4a4", "attn_kernel": "int8_block_sparse",
+                "decoder_kernel": "int8", "lq_proj_dtype": "int4", "kv_cache_blocks": 1,
+                "sparse_topk_ratio": 1.5, "cross_attn_dedup": True}
 _FULL_FRAME_4K = {"height": 2160, "split": "full_frame"}
 # Tile size chosen per video for the fewest processed pixels (at most
 # 768x3840): 3 full-width 768-row tiles for 16:9, the fastest measured layout
 # (RTX 4070 Ti Super); 3 tiles of 1024x2176 for 4:3, ~10% faster than
 # 2944x768 strips. 768x3840 stays as the fixed size when auto is switched off.
-# KV prefetch fits in VRAM with them (~2-3% faster). No GPU-resident KV
-# layers: 4 of them ran out of VRAM on long videos.
+# Only with W4A4 layers are tiles faster than the whole frame (4%; INT8: 1%).
 _TILES_4K = {"height": 2160, "split": "tile", "tile_auto": True,
              "tile_height": 768, "tile_width": 3840, "kv_prefetch": True}
-# FHD: Quality runs without tiles at a multiple of 128 (2048x1152) and shrinks
+# FHD: Quality runs without a split at a multiple of 128 (2048x1152) and shrinks
 # to 1080 at the end; decode every 60 latents keeps the RAM flat on long videos.
-# Balanced takes the whole frame in one piece and Performance one default
-# 1152x2048 tile (both pad 1080 to 1152 internally, no final shrink); both keep
-# every layer's KV cache in pinned RAM and need no decode-every.
+# The others take the whole frame in one piece (1080 padded to 1152, no final shrink)
+# and need no decode-every; KV prefetch gains nothing there.
 _FHD = {"height": 1080, "decode_every": "60"}
 _FULL_FRAME_FHD = {"height": 1080, "split": "full_frame"}
-_TILES_FHD = {"height": 1080, "split": "tile"}
 # No preset sets --decoder-mem-resident: its default (auto) keeps as much of the
 # decoder's temporal memory on the GPU as the encoder chosen separately leaves
 # room for (AV1 NVENC takes 2.2 GiB at 4K, a CPU encoder nothing).
 
 BUILTIN_PRESETS = {
-    "4K: Quality": {**_FULL_FRAME_4K, **_LOSSLESS},
-    "4K: Balanced": {**_FULL_FRAME_4K, **_LOSSLESS, **_BALANCED, "kv_prefetch": True},
-    "4K: Performance": {**_TILES_4K, **_LOSSLESS, **_PERFORMANCE},
-    "4K: Fastest": {**_TILES_4K, **_LOSSLESS, **_FASTEST},
-    "FHD: Quality": {**_FHD, **_LOSSLESS},
-    "FHD: Balanced": {**_FULL_FRAME_FHD, **_LOSSLESS, **_BALANCED},
-    "FHD: Performance": {**_TILES_FHD, **_LOSSLESS, **_PERFORMANCE},
-    "FHD: Fastest": {**_TILES_FHD, **_LOSSLESS, **_FASTEST},
+    "4K: Quality": {**_FULL_FRAME_4K, **_QUALITY},
+    "4K: Balanced": {**_FULL_FRAME_4K, **_BALANCED, "kv_prefetch": True},
+    "4K: Performance": {**_TILES_4K, **_PERFORMANCE},
+    "FHD: Quality": {**_FHD, **_QUALITY},
+    "FHD: Balanced": {**_FULL_FRAME_FHD, **_BALANCED},
+    "FHD: Performance": {**_FULL_FRAME_FHD, **_PERFORMANCE},
 }
+# A preset that got another name (2026-12-25; what was Performance is left out).
+RENAMED = {"4K: Fastest": "4K: Performance", "FHD: Fastest": "FHD: Performance"}
 
 
 class PresetStore:
@@ -112,7 +100,7 @@ class PresetStore:
                 # Built-in presets come from the code, so changes to them
                 # reach every task; the file holds only the user's own (files
                 # written before kept copies of the built-ins: ignored).
-                saved = {name: _saved_values(values, data.get("defaults"), self.keys)
+                saved = {name: _saved_values(values, data.get("defaults"))
                          for name, values in data.get("presets", {}).items()
                          if name not in builtin}
                 for name, values in saved.items():

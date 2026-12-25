@@ -33,6 +33,35 @@ from studio.taskkit.registry import REGISTRY, task_directories  # noqa: E402
 
 WORK = TEMP / "work"
 
+# The options each built-in preset passes, as FlashVSR+'s .claude/CLAUDE.md lists them.
+COMMON = "--cf --input-depth auto"
+KERNELS = "--attn-kernel int8_block_sparse --decoder-kernel int8 --cross-attn-dedup"
+QUALITY = "--dit-dtype fp16 --decoder-kernel fp16 --lq-proj-dtype fp16"
+BALANCED = f"--dit-dtype fp16 --dit-quant int8 --lq-proj-dtype int8 {KERNELS}"
+PERFORMANCE = ("--dit-quant w4a4 --lq-proj-dtype int4 --kv-cache-blocks 1 --sparse-topk-ratio 1.5 "
+               + KERNELS)
+PRESETS = {
+    "4K: Quality": f"--height 2160 --full-frame {QUALITY}",
+    "4K: Balanced": f"--height 2160 --full-frame --kv-prefetch {BALANCED}",
+    "4K: Performance": f"--height 2160 --tile --tile-auto --kv-prefetch {PERFORMANCE}",
+    "FHD: Quality": f"--height 1080 --decode-every 60 {QUALITY}",
+    "FHD: Balanced": f"--height 1080 --full-frame {BALANCED}",
+    "FHD: Performance": f"--height 1080 --full-frame {PERFORMANCE}",
+}
+# The options FlashVSR+ had until 2026-12-25 and others whose defaults changed then.
+BEFORE = {"decoder_tensorrt": False, "decoder_int8": False, "decoder_int8_all": False,
+          "decoder_fusion": False, "decoder_dtype": "bf16", "fast_norm": False,
+          "pin_host_memory": True, "kv_resident_layers": 0, "sliding_local_range": 3,
+          "decoder_tile_height": 1152, "decoder_tile_width": 2048}
+BALANCED_BEFORE = {"height": 2160, "split": "full_frame", "color_correction": True,
+                   "input_depth": "auto", "decoder_fusion": True, "decoder_dtype": "fp16",
+                   "lq_proj_dtype": "fp16", "dit_quant": "int8", "decoder_tensorrt": True,
+                   "decoder_int8": True, "attn_kernel": "sage_block_sparse", "kv_prefetch": True}
+FASTEST_BEFORE = {**BALANCED_BEFORE, "split": "tile", "tile_auto": True, "tile_height": 768,
+                  "tile_width": 3840, "fast_norm": True, "dit_quant": "w4a4",
+                  "decoder_int8_all": True, "lq_proj_dtype": "int4", "kv_cache_blocks": 1,
+                  "sparse_topk_ratio": 1.5, "cross_attn_dedup": True}
+
 
 FFMPEG = app_tools.resolve("ffmpeg") or ""
 
@@ -134,15 +163,30 @@ def value_checks(task) -> None:
           and task.summary(task.upgrade_values({**old, "video_quality": None, "nvenc_options": "",
                                                 "container": "auto", "audio_fallback": "stop"}))
           == "4K: Balanced · 2160p · AV1 NVENC", str(task.saved_problems(new)) + task.summary(new))
+    found = {name: options_of(task, task.presets.values(name)) for name in task.presets.names()}
+    check("the presets: what FlashVSR+ lists for each", found == {
+        name: sorted(f"{COMMON} {options}".replace(" --", "\n--").split("\n"))
+        for name, options in PRESETS.items()}, str(found))
     check("saved with the Serial Tiny Decoder option (until 2026-12-22): its mode instead",
           task.upgrade_values({**values, "serial_tiny_decoder": False}) == values
           and task.upgrade_values({**values, "serial_tiny_decoder": True})["tiny_decoder_mode"]
           == "serial" and task.saved_problems(task.upgrade_values(
               {**values, "serial_tiny_decoder": True})) == [])
-    check("KV prefetch only with pinned host memory (FlashVSR+ ignores it without)",
-          task_option("kv_prefetch").is_enabled({**values, "split": "tile"})
-          and not task_option("kv_prefetch").is_enabled(
-              {**values, "split": "tile", "pin_host_memory": False}))
+    check("only what applies is passed: KV prefetch with a split, the Tiny Decoder's own options "
+          "without a decoder kernel", [
+              flag in options_of(task, {**values, "tiny_decoder_mode": "serial", **change})
+              for change in ({}, {"split": "none"}, {"decoder_kernel": "none"})
+              for flag in ("--kv-prefetch", "--tiny-decoder-mode serial")]
+          == [True, False, False, False, True, True])
+    check("problems: the FP16 attention without the DiT in FP16; one of the decoder tile's sides 0",
+          [len(task.problems({**values, **change})) for change in (
+              {"attn_kernel": "fp16_block_sparse"},
+              {"attn_kernel": "fp16_block_sparse", "dit_dtype": "bf16"},
+              {"decoder_tile_height": 1152}, {"decoder_tile_height": 1152, "split": "none"},
+              {"decoder_tile_height": 1152, "decoder_tile_width": 2048},
+              {"decoder_tile_height": 0}, {"decoder_tile_height": 0, "decoder_kernel": "none"},
+              {"decoder_tile_width": 1024, "decoder_kernel": "none"})] == [0, 1, 1, 0, 0, 0, 1, 0])
+    upgrade_checks(task)
     earlier = {k.replace("_params", "_parameters"): "" if k.endswith("_params") else v
                for k, v in values.items()}
     check("saved while the tuning was the engine's: the same, written out",
@@ -155,8 +199,79 @@ def value_checks(task) -> None:
     check("saved: today's values are fine", task.saved_problems(values) == [])
 
 
-def task_option(key: str):
-    return sys.modules["studio_tasks.flashvsr.options"].OPTION_BY_KEY[key]
+def options_of(task, values: dict) -> list[str]:
+    """The processing options in the command line, each with its value."""
+    command = task.command({**task.default_values(), **values}, "i", "o", "py")
+    start, end = command.index("--output") + 2, command.index("--video-codec")
+    return sorted(" ".join(command[start:end]).replace(" --", "\n--").split("\n"))
+
+
+def before(task, preset: str, **changes) -> dict:
+    """A task's values as saved until 2026-12-25."""
+    defaults = sys.modules["studio_tasks.flashvsr.options"].default_values()
+    old = {**task.default_values(), **defaults, **BEFORE, **changes, "preset": preset}
+    del old["decoder_kernel"], old["dit_dtype"]
+    return old
+
+
+def upgrade_checks(task) -> None:
+    """Values saved with the options FlashVSR+ had until 2026-12-25."""
+    new = task.upgrade_values(before(task, "4K: Balanced", **BALANCED_BEFORE))
+    check("saved before the kernels: 4K: Balanced as it was, on the kernels",
+          task.saved_problems(new) == [] and task.problems(new) == []
+          and options_of(task, new) == sorted(
+              f"{COMMON}\n--height 2160\n--full-frame\n--kv-prefetch\n--dit-quant int8\n"
+              "--attn-kernel int8_block_sparse\n--decoder-kernel int8\n--lq-proj-dtype fp16"
+              .replace("--cf ", "--cf\n").split("\n"))
+          and task.summary(new).startswith("4K: Balanced* ")
+          and task.upgrade_values(new) == new,
+          f"{task.saved_problems(new)} {options_of(task, new)}")
+    new = task.upgrade_values(before(task, "4K: Fastest", **FASTEST_BEFORE))
+    check("saved before the kernels: 4K: Fastest is Performance now",
+          task.saved_problems(new) == [] and task.summary(new).startswith("4K: Performance ")
+          and options_of(task, new) == options_of(task, task.presets.values("4K: Performance")),
+          f"{task.summary(new)} {options_of(task, new)}")
+    keys = ("decoder_kernel", "dit_dtype", "attn_kernel", "dit_quant", "decoder_tile_height")
+    found = [tuple(task.upgrade_values(before(task, "", **change))[key] for key in keys)
+             for change in ({}, {"decoder_tensorrt": True}, {"decoder_fusion": True},
+                            {"decoder_dtype": "fp16"}, {"decoder_int8": True},
+                            {"decoder_tensorrt": True, "decoder_int8_all": True},
+                            {"attn_kernel": "sol_attn", "dit_quant": "fp8"},
+                            {"decoder_tile_height": 1024})]
+    check("saved before the kernels: what replaced each option", found == [
+        ("none", "bf16", "auto", "none", None), ("fp16", "bf16", "auto", "none", None),
+        ("fp16", "bf16", "auto", "none", None), ("fp16", "bf16", "auto", "none", None),
+        ("none", "bf16", "auto", "none", None), ("int8", "bf16", "auto", "none", None),
+        ("none", "bf16", "auto", "int8", None), ("none", "bf16", "auto", "none", 1024)],
+        str(found))
+    chosen = {**task.default_values(), "preset": "4K: Fastest", "decoder_tile_height": 1152,
+              "decoder_tile_width": 2048}
+    check("saved since: nothing is replaced", task.upgrade_values(chosen) == chosen)
+
+
+def preset_file_checks(task) -> None:
+    """A user's processing presets as saved until 2026-12-25."""
+    from studio import data_files
+
+    options = sys.modules["studio_tasks.flashvsr.options"]
+    store = type(task.presets)
+    path = TEMP / "presets" / "presets.json"
+    path.parent.mkdir()
+    defaults = {k: v for k, v in {**options.default_values(), **BEFORE}.items()
+                if k not in ("decoder_kernel", "dit_dtype")}
+    path.write_text(json.dumps({"default": "4K: Balanced", "defaults": defaults, "presets": {
+        "Mine": {k: v for k, v in BALANCED_BEFORE.items()}, "Plain": {"height": 720}}}))
+    data_files.LOAD_PROBLEMS.clear()
+    presets = store(path)
+    mine, plain = presets.values("Mine"), presets.values("Plain")
+    check("own presets saved before the kernels: read, with what replaced each option",
+          data_files.LOAD_PROBLEMS == [] and mine is not None and options_of(task, mine)
+          == options_of(task, task.upgrade_values(before(task, "", **BALANCED_BEFORE)))
+          and plain == {**options.default_values(), "height": 720},
+          f"{data_files.LOAD_PROBLEMS} {mine}")
+    presets.put("Mine", mine)
+    check("own presets: the same after saving them again", store(path).values("Mine") == mine
+          and "decoder_dtype" not in path.read_text())
 
 
 def queue_checks(task) -> None:
@@ -172,6 +287,13 @@ def queue_checks(task) -> None:
           and any("old_option" in p for p in data_files.LOAD_PROBLEMS), str(data_files.LOAD_PROBLEMS))
     store.save_queue([Job(inputs=["C:/x.mp4"], tasks=[TaskEntry("flashvsr", task.default_values())])])
     check("queue: today's values load", len(store.load_queue()) == 1)
+    data_files.LOAD_PROBLEMS.clear()
+    store.save_queue([Job(inputs=["C:/x.mp4"], tasks=[TaskEntry("flashvsr", before(
+        task, "4K: Balanced", **BALANCED_BEFORE))])])
+    loaded = store.load_queue()
+    check("queue: values from before the kernels load", len(loaded) == 1
+          and data_files.LOAD_PROBLEMS == []
+          and loaded[0].tasks[0].values["decoder_kernel"] == "int8", str(data_files.LOAD_PROBLEMS))
 
 
 def main() -> int:
@@ -182,6 +304,7 @@ def main() -> int:
     if task is None:
         return 1
     value_checks(task)
+    preset_file_checks(task)
     queue_checks(task)
     if not FFMPEG:
         check("ffmpeg on PATH (the fake engine's video, the app's audio)", False)
@@ -368,6 +491,15 @@ def editor_checks(task) -> None:
     editor.set_read_only(True)
     check("editor: read-only", not editor.fields["seed"].widget.isEnabled()
           and not combo.isEnabled() and not encode.isEnabled())
+    found = []
+    for change in ({}, {"decoder_kernel": "none"}, {"dit_quant": "none"},
+                   {"dit_quant": "none", "split": "tile"}):
+        editor.set_values({**values, **change})
+        found.append(["".join(c for c in editor.fields[key].edit.placeholderText() if c.isdigit())
+                      for key in ("decoder_tile_height", "decoder_tile_width", "ffn_chunk_tokens")])
+    check("editor: what automatic takes with the other options", found == [
+        ["0", "0", "16384"], ["1152", "2048", "16384"], ["0", "0", "32768"], ["0", "0", "0"]],
+        str(found))
     editor.set_values({**values, "split": "none"})
     editor.set_read_only(False)
     options = sys.modules["studio_tasks.flashvsr.options"].OPTIONS
@@ -381,11 +513,6 @@ def editor_checks(task) -> None:
         check(f"editor ({split}): a section without a row shown is hidden", all(
             hidden == (not any(o.is_enabled(editor.values) for o in options if o.group == g))
             for g, hidden in sections.items()), str(sections))
-        rows = {name: title.isHidden() == all(editor.labels[k].isHidden() for k in keys)
-                for name, (title, _line, keys) in editor.rows.items()}
-        check(f"editor ({split}): a shared row's title only with a box shown", all(rows.values())
-              and all(editor.pairs[k].isHidden() == editor.labels[k].isHidden()
-                      for _t, _l, keys in editor.rows.values() for k in keys), str(rows))
     editor.set_read_only(True)
     editor.set_values({**values, "split": "none"})
     check("editor: read-only hides them too", editor.fields["tile_height"].widget.isHidden())

@@ -30,9 +30,10 @@ from studio.taskkit.params import PRESET_KEY
 from . import encode, text
 from .editor import FlashVSREditor
 from .options import (
-    GROUPS, IMPACTS, OPTIONS, default_values, sanitize, saved_value_problems, to_args, validate,
+    GROUPS, IMPACTS, OPTIONS, REMOVED, default_values, sanitize, saved_value_problems, to_args,
+    upgraded, validate,
 )
-from .presets import PresetStore
+from .presets import RENAMED, PresetStore
 
 ENGINE = engine.EngineTools(
     "flashvsr", "FlashVSR+", "inference/run_stream.py",
@@ -46,7 +47,6 @@ def translatable_strings() -> set[str]:
     for option in OPTIONS:
         for key in ("label", "description", "quality", "speed", "vram", "ram", "requires"):
             found.add(getattr(option, key))
-        found.add(option.row)
         if isinstance(option.placeholder, str):
             found.add(option.placeholder)
         found.update(option.choice_labels.values())
@@ -64,8 +64,8 @@ class FlashVSRTask(engine.EngineTask):
     json_progress = True
     default_encoding = "AV1 NVENC"
     temp_in_task_folder = False      # FlashVSR+'s .env sets TEMP (see the docstring)
-    # Measured at 4K (Balanced; most of it is the attention cache kept in RAM); 1080p is a guess.
-    memory = (20, 34.5)
+    # Balanced: its RAM and GPU memory (docs/performance.md) added up.
+    memory = (11, 21.5)
 
     def __init__(self, type_id, folder, tr):
         text.install(tr)
@@ -87,12 +87,13 @@ class FlashVSRTask(engine.EngineTask):
         return values
 
     def upgrade_values(self, values: dict) -> dict:
+        """The encoding's (encode.py), then the processing options' (options.py). The presets
+        of 2026-12-25 are other values: a task saved with an earlier one keeps its own."""
         values = encode.upgraded(values)
-        if "serial_tiny_decoder" in values:   # an option until 2026-12-22, a shorthand
-            values = dict(values)
-            if values.pop("serial_tiny_decoder") is True:
-                values["tiny_decoder_mode"] = "serial"
-        return values
+        if any(key in values for key in REMOVED):       # (a user's own preset may be called so)
+            name = values.get(PRESET_KEY, "")
+            values = {**values, PRESET_KEY: RENAMED.get(name, name)}
+        return upgraded(values)
 
     def saved_problems(self, values: dict) -> list[str]:
         # The processing options (options.py), then the encoding and audio settings.
@@ -100,6 +101,15 @@ class FlashVSRTask(engine.EngineTask):
         shared = {k: v for k, v in values.items() if k in self.by_name or k in names}
         return saved_value_problems({k: v for k, v in values.items() if k not in shared}) \
             + params.saved_problems(self.parameters, shared, names)
+
+    def memory_needed(self, values: dict) -> float:
+        """More with the attention caches (kept in RAM) in 16 instead of 8 bits, and with the
+        GPU memory Quality takes."""
+        needed = super().memory_needed(values)
+        values = self.full_values(values)
+        if not needed or values["attn_kernel"] == "int8_block_sparse":
+            return needed
+        return needed + 6.5 + 2 * (values["height"] / 1080) ** 2
 
     def problems(self, values: dict) -> list[str]:
         """The processing options' (options.py), then the encoding and audio settings'."""

@@ -65,10 +65,10 @@ program is in front, a Windows notification says how many jobs were done and
 failed (Preferences > General turns it off).
 
 The super-resolution engines take a lot of Windows' virtual memory (RAM + page
-file): FlashVSR+ and SeedVR2 about 40 GB for 4K, SeedVR2's Quality 50 GB. When
-less is free, Start says so first, with the programs that use the most. A job
-that failed with almost none left says that this is the likely reason. Close
-programs or enlarge the page file.
+file): for 4K about 40 GB with SeedVR2 (Quality 50 GB) and 25 GB with FlashVSR+
+(Quality 40 GB). When less is free, Start says so first, with the programs that
+use the most. A job that failed with almost none left says that this is the
+likely reason. Close programs or enlarge the page file.
 
 Ctrl+D (or Duplicate in the right-click menu) adds a copy of the selected jobs,
 to run them with other settings as well. The Delete key removes the selected
