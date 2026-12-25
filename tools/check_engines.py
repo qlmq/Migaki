@@ -485,10 +485,11 @@ def run_checks(tasks: dict, folders: dict[str, Path], clip: Path) -> None:
               and [s["codec_type"] for s in found] == ["video"], f"{job.error} {found}")
 
         job = run(type_id, values, clip, mode="fail", name=f"{type_id}-fail")
-        check(f"{type_id}: fail: failed with the exit code", job.status == FAILED
-              and "exit code 3: RuntimeError: fake failure" in job.error
-              and any("fake failure" in line for line in job.log),
-              job.error)
+        check(f"{type_id}: fail: failed with the exit code and the reason, not the encoder's "
+              "warning after it", job.status == FAILED
+              and job.error.endswith("exit code 3: RuntimeError: fake failure")
+              and all(any(part in line for line in job.log)
+                      for part in ("fake failure", "x265 [warning]")), job.error)
         job = run(type_id, values, clip, mode="noout", name=f"{type_id}-noout")
         check(f"{type_id}: no video: failed", job.status == FAILED and "no video" in job.error,
               job.error)

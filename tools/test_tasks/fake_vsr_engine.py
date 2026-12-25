@@ -87,6 +87,9 @@ def agreement(engine: str, mode: str, source: str, output: str) -> int:
         if mode == "fail" and index == 1:
             temporary.unlink()
             print("RuntimeError: fake failure", file=sys.stderr, flush=True)
+            # x265 writes what it had to say when the process ends (outputs under 720p).
+            print("x265 [warning]: Source height < 720p; disabling lookahead-slices",
+                  file=sys.stderr, flush=True)
             return 3
         if mode in ("hang", "stuck") and canceled.wait(600):
             temporary.unlink()

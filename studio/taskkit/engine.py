@@ -134,6 +134,9 @@ CANCEL_TIMEOUT = 10.0     # seconds an engine that reads "cancel" may take (abou
 # argparse's "inference.py: error: ..."), or an encoder's own error ("x265 [error]: ...",
 # "Svt[error]: ...").
 REASON = re.compile(r"^(?!\w*Warning:)[A-Za-z_][\w.]*: \S|^\w+ ?\[error\]: \S")
+# What an encoder says besides. x265 inside the engine's process writes it only when the
+# process ends, so after the reason ("x265 [warning]: Source height < 720p; ...").
+ENCODER_NOTICE = re.compile(r"^\w+ ?\[(?:debug|info|warn|warning)\]: ")
 
 
 # The fields JsonProgress needs, by event (tools/check_engines.py --real finds them in the
@@ -210,12 +213,12 @@ def run_engine(args: list[str], context: RunContext, on_line: Callable[[str, str
                cancel_text: str | None = None) -> None:
     """Run the engine in its folder (cancel: ``cancel_text`` to its stdin, without one the
     process tree is killed); TaskError when it fails (with the reason, if stderr ended
-    with one), Canceled when it was canceled."""
+    with one, an encoder's notices aside), Canceled when it was canceled."""
     context.log(command_line(args))
     last_error = [""]
 
     def read(stream: str, line: str) -> None:
-        if stream == "stderr" and line.strip():
+        if stream == "stderr" and line.strip() and not ENCODER_NOTICE.match(line.strip()):
             last_error[0] = line.strip()
         on_line(stream, line)
 
