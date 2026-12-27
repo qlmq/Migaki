@@ -27,6 +27,8 @@ CHECKS = [
     ("command_tasks", ["tools/check_command_tasks.py"]),
     ("flashvsr", ["tools/check_flashvsr.py"]),
     ("engines", ["tools/check_engines.py"]),
+    ("rtxvsr", ["tools/check_rtxvsr.py"]),
+    ("installer", ["tools/check_installer.py"]),
     ("avisynth", ["tools/check_avisynth.py"]),
     ("job_list", ["tools/check_job_list.py"]),
     ("main_window", ["tools/check_main_window.py"]),

@@ -1,11 +1,11 @@
-"""Run the engine tasks (FlashVSR+, ReCaVSR, RelayVSR, SeedVR2, SwiftVR) for real on the GPU.
+"""Run the engine tasks (FlashVSR+, ReCaVSR, RelayVSR, RTX VSR, SeedVR2, SwiftVR) for real on the GPU.
 
     .venv\\Scripts\\python.exe tools\\gpu_engines.py <input> <scratch> [engine ...]
         [--preset name] [--encode name] [--set name=value ...] [--cancel-after <seconds>]
         [--tool name=path ...]
 
 Uses a data folder in <scratch> with the engine, ffmpeg and ffprobe paths of the
-real data/tools.json (nothing else of it), runs one job per engine with the
+real data/tools.json and engines/ (nothing else of it), runs one job per engine with the
 task's defaults (``--preset`` takes a preset's values, ``--encode`` a shared encoding
 preset's, e.g. ``--encode "HEVC NVENC"``, ``--set`` changes values, e.g.
 ``--set scale=2``), shows the progress as the job list does when it changes and prints
@@ -30,6 +30,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from checklib import output_as  # noqa: E402
 REAL_TOOLS = json.loads((ROOT / "data" / "tools.json").read_text(encoding="utf-8"))
+if (ROOT / "engines").is_dir():        # those installed or put there need no path
+    REAL_TOOLS = {**{p.name: str(p) for p in (ROOT / "engines").iterdir() if p.is_dir()},
+                  **REAL_TOOLS}
 SCRATCH = Path(sys.argv[2])
 os.environ["STUDIO_HOME"] = str(SCRATCH / "home")
 os.environ.pop("STUDIO_TASK_PATH", None)
@@ -42,7 +45,7 @@ from studio.jobs.runner import run_job  # noqa: E402
 from studio.paths import data_dir  # noqa: E402
 from studio.taskkit.registry import REGISTRY, task_directories  # noqa: E402
 
-ENGINES = ("flashvsr", "recavsr", "relayvsr", "seedvr", "swiftvr")
+ENGINES = ("flashvsr", "recavsr", "relayvsr", "rtxvsr", "seedvr", "swiftvr")
 
 
 class VramWatch(threading.Thread):

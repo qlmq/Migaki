@@ -86,6 +86,8 @@ def job_problems(job: Job, tr: Callable[[str], str] = _same, upto: int | None = 
             if path is None and not tool.optional:
                 messages.append((tr("{tool} is not where its path says: {path} (Preferences > "
                                     "Tools)") if where == tools.MISSING else
+                                 tr("{tool} is not found: install it or set its path in "
+                                    "Preferences > Tools") if tool.installer is not None else
                                  tr("{tool} is not found: set its path in Preferences > Tools"))
                                 .format(tool=tool.name, path=saved.get(tool.name, "")))
         if task_type.writes_output:

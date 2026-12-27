@@ -2,7 +2,8 @@
 
 The engine is a folder (a tool: Preferences > Tools) with its own Python,
 ``.venv\\Scripts\\python.exe`` there unless the tool ``<name>_python`` names
-another one (``EngineTools``). The engine's code is used as it is.
+another one (``EngineTools``). The engine's code is used as it is. With an ``installer``
+(studio/installer.py) the user can have the folder made there.
 
 Such engines write a video without audio. The task has it written to its own
 folder in the job's working folder (``scratch_folder``) and then ``add_audio``
@@ -60,11 +61,12 @@ class EngineTools:
     ``marker``: a file in the folder, relative to it, that shows it is the engine's."""
 
     def __init__(self, name: str, label: str, marker: str, folder_description: str,
-                 python_description: str):
+                 python_description: str, installer=None):
         self.name = name
         self.label = label
         self.marker = marker
-        self.folder = tools.Tool(name, folder_description, folder=True)
+        self.folder = tools.Tool(name, folder_description, folder=True,
+                                 installer=installer)
         self.python = tools.Tool(name + "_python", python_description, optional=True,
                                  fallback=self._venv_python)
 

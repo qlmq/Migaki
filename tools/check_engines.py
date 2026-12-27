@@ -12,8 +12,8 @@ with the app's ffmpeg. Prints OK / NG per check.
 
 ``--real <folder>``: also passes the task's command lines, for every value
 of every choice and switch, to the real engines' own argument parsers (their
-venv's Python, in ReCaVSR\\, RelayVSR\\, SeedVR\\ and SwiftVR\\ there; torch is imported,
-no GPU is used), and checks that the task's defaults are the engines'.
+venv's Python, in recavsr\\, relayvsr\\, seedvr\\ and swiftvr\\ there, or under their
+repositories' names, ReCaVSR\\ ...; torch is imported, no GPU is used), and checks that the task's defaults are the engines'.
 """
 
 from __future__ import annotations
@@ -1065,7 +1065,7 @@ def expected(type_id: str, values: dict) -> dict:
     return result
 
 
-# The engines that report progress as JSON: their folder and the files that write it.
+# The engines that report progress as JSON: their repository and the files that write it.
 PROGRESS_SOURCES = {"recavsr": ("ReCaVSR", "inference.py", "recavsr_infer/progress.py"),
                     "relayvsr": ("RelayVSR", "inference.py", "refvsr_inference/progress.py"),
                     "seedvr": ("SeedVR", "inference.py", "seedvr_infer/progress.py"),
@@ -1091,9 +1091,15 @@ def emitted_fields(source: Path) -> tuple[str | None, dict[str, set[str]]]:
     return prefix, fields
 
 
+def real_folder(root: Path, type_id: str, repository: str) -> Path:
+    """The engine's folder: named after its tool (as in engines/) or its repository."""
+    folder = root / type_id
+    return folder if folder.is_dir() else root / repository
+
+
 def progress_checks(root: Path) -> None:
     for type_id, (name, *scripts) in PROGRESS_SOURCES.items():
-        sources = [root / name / script for script in scripts]
+        sources = [real_folder(root, type_id, name) / script for script in scripts]
         if not all(source.is_file() for source in sources):
             check(f"real {name}: progress source", False, str(sources))
             continue
@@ -1114,7 +1120,7 @@ def progress_checks(root: Path) -> None:
 def real_checks(tasks: dict, root: Path, clip: Path) -> None:
     progress_checks(root)
     for type_id, (name, _script) in ENGINES.items():
-        folder = root / name
+        folder = real_folder(root, type_id, name)
         python = folder / ".venv" / "Scripts" / "python.exe"
         if not python.is_file():
             check(f"real {name}: venv", False, str(python))

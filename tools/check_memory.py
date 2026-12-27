@@ -111,8 +111,8 @@ def needed_checks() -> None:
           > needed("flashvsr") + 5 and needed("flashvsr", height=1080) < needed("flashvsr") - 10)
     check("needed: every engine at a height, more the larger", all(
         0 < needed(name, height=720) <= needed(name, height=1080) < needed(name, height=2160)
-        < needed(name, height=4320) for name in ("flashvsr", "relayvsr", "recavsr", "seedvr",
-                                         "swiftvr")))
+        < needed(name, height=4320) for name in ("flashvsr", "relayvsr", "recavsr", "rtxvsr",
+                                         "seedvr", "swiftvr")))
     # Its own check at 1080p and 4K, in GiB without the encoder (seedvr_infer/memory.py).
     seed = {("7b", "int8", "int8"): (21.8, 34.3), ("7b", "fp16-fast", "fp16"): (34.2, 44.8),
             ("7b", "fp16", "bf16"): (36.7, 47.3), ("7b", "bf16", "int8"): (28.3, 38.9),

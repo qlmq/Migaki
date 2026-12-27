@@ -11,6 +11,9 @@ dist/
 # The app's settings, presets, queue, workflows and window state
 /data/
 
+# Engines the app installed (Preferences > Tools)
+/engines/
+
 # Task types: private unless listed here as an exception (one line per
 # published folder, e.g. !/studio/tasks/avisynth/)
 /studio/tasks/*
@@ -19,6 +22,7 @@ dist/
 !/studio/tasks/avisynth/
 !/studio/tasks/recavsr/
 !/studio/tasks/relayvsr/
+!/studio/tasks/rtxvsr/
 !/studio/tasks/seedvr/
 !/studio/tasks/swiftvr/
 

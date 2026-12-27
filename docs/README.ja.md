@@ -2,7 +2,7 @@
 
 [English](../README.md) | 日本語
 
-Windows 用の動画処理キューです（PySide6）。ジョブは 1 つの入力動画と、順に実行するタスクの並びです。タスクには、DGIndex（DVD の素材用）、AviSynth スクリプト、ffmpeg のエンコード、超解像（FlashVSR+・ReCaVSR・RelayVSR・SeedVR2・SwiftVR）のほか、自分で用意したもの（出力から進捗を読むコマンド）も使えます。タスクはそれぞれ別のプロセスで動きます。あるタスクの出力が次のタスクの入力になり、ジョブが成功するまで作業フォルダに置かれます。
+Windows 用の動画処理キューです（PySide6）。ジョブは 1 つの入力動画と、順に実行するタスクの並びです。タスクには、DGIndex（DVD の素材用）、AviSynth スクリプト、ffmpeg のエンコード、超解像（FlashVSR+・ReCaVSR・RelayVSR・RTX VSR・SeedVR2・SwiftVR）のほか、自分で用意したもの（出力から進捗を読むコマンド）も使えます。タスクはそれぞれ別のプロセスで動きます。あるタスクの出力が次のタスクの入力になり、ジョブが成功するまで作業フォルダに置かれます。
 
 ![メイン画面: ジョブ一覧と、選んだジョブのタスク・設定](images/main.ja.png)
 
@@ -95,7 +95,7 @@ AviSynth スクリプトを使うには、AviSynth+、AviSynth を読み込め�
 
 ## 超解像
 
-エンジンは、それぞれ自分のフォルダと Python 環境で動きます。**タスクには、次のフォークが必要です**。Migaki が渡すオプション（JSON の行での進捗、標準入力からの中止、エンコーダーの設定など）に対応した版で、公開されている元のエンジンには、これらのオプションがありません。
+エンジンは、それぞれ自分のフォルダと Python 環境で動きます。**RTX VSR 以外のタスクには、次のフォークが必要です**。Migaki が渡すオプション（JSON の行での進捗、標準入力からの中止、エンコーダーの設定など）に対応した版で、公開されている元のエンジンには、これらのオプションがありません。
 
 - FlashVSR+: [qlmq/FlashVSR_Plus](https://github.com/qlmq/FlashVSR_Plus)
 - ReCaVSR: [qlmq/ReCaVSR](https://github.com/qlmq/ReCaVSR)
@@ -103,7 +103,9 @@ AviSynth スクリプトを使うには、AviSynth+、AviSynth を読み込め�
 - SeedVR2: [qlmq/SeedVR](https://github.com/qlmq/SeedVR)
 - SwiftVR: [qlmq/SwiftVR](https://github.com/qlmq/SwiftVR)
 
-使うものを、それぞれの README のとおりに導入し（Python 環境とモデルの重み）、環境設定 >「ツール」でそのフォルダを指定してください。Python はそのフォルダの `.venv\Scripts\python.exe` を使います。ツール `<エンジン>_python` で別のものも指定できます。何をどう起動するかは、各 `studio\tasks\<エンジン>\main.py` の冒頭に書いてあります。
+使うものを、Migaki のフォルダの `engines\<ツール>`（`flashvsr`・`recavsr`・`relayvsr`・`seedvr`・`swiftvr`）にクローンし、そこで、それぞれの README のとおりに導入してください（Python 環境とモデルの重み）。パスを設定しなくても見つかります。別の場所に置くときは、環境設定 >「ツール」でそのフォルダを指定してください。Python はそのフォルダの `.venv\Scripts\python.exe` を使います。ツール `<エンジン>_python` で別のものも指定できます。何をどう起動するかは、各 `studio\tasks\<エンジン>\main.py` の冒頭に書いてあります。
+
+RTX VSR は、NVIDIA の RTX Video Super Resolution（`nvidia-vfx` パッケージ）です。拡大のほか、同じ大きさのままノイズやぼけを取り除くこともでき、1 フレームずつ処理します。RTX の GPU（ドライバー 570.65 以降）が必要です。環境設定 >「ツール」の `rtxvsr` の行の「インストール...」で導入できます。ダウンロードするもの（約 2.6 GB）とライセンスを表示し、`engines\rtxvsr` に Python 環境を作ります。`nvidia-vfx` は NVIDIA 独自のライセンスのため、Migaki には含まれていません。同意した後に、NVIDIA から PC に直接ダウンロードします。削除するときは、フォルダを消してください。
 
 処理のプリセットはエンジンごと、エンコードのプリセット（CPU と NVENC の H.264・HEVC・AV1、FFV1）は全エンジンと FFmpeg タスクで共通です。入力の音声トラックとチャプターは、出力にコピーします。
 
@@ -112,7 +114,7 @@ AviSynth スクリプトを使うには、AviSynth+、AviSynth を読み込め�
 エンジンのオプションが変わったときは、次のコマンドでタスクとの食い違いを確認できます（GPU は使いません）。
 
 ```
-.venv\Scripts\python.exe tools\check_engines.py --real <エンジンを置いたフォルダ>
+.venv\Scripts\python.exe tools\check_engines.py --real engines
 <FlashVSR+>\.venv\Scripts\python.exe studio\tasks\flashvsr\check_options.py
 ```
 
@@ -133,6 +135,7 @@ AviSynth スクリプトを使うには、AviSynth+、AviSynth を読み込め�
 
 すべてプロジェクトのフォルダの中に置かれます。
 
+- `engines\`: 超解像のエンジン
 - `data\`: 設定、プリセット、キュー、ワークフロー、ウィンドウの状態（`window.ini`）
 - `studio\tasks\<名前>\`: タスクの種類（付属のものと自分で作ったもの）
 - `.env`: その PC だけの環境変数（任意、git の対象外）
@@ -143,7 +146,7 @@ AviSynth スクリプトを使うには、AviSynth+、AviSynth を読み込め�
 
 | 変数 | 効果 |
 |---|---|
-| `STUDIO_HOME` | `data\` をプロジェクトのフォルダではなくここに置く（テスト用） |
+| `STUDIO_HOME` | `data\` と `engines\` をプロジェクトのフォルダではなくここに置く（テスト用） |
 | `STUDIO_TASK_PATH` | タスクの種類を置くフォルダを追加する（`;` 区切り。`studio\tasks\` の後に読む） |
 | `STUDIO_NATIVE_FRAME=1` | Windows の通常のタイトルバーにする（メニューとツールバーはその下） |
 | `STUDIO_MULTI_INSTANCE=1` | 複数のウィンドウを開けるようにする（テスト用） |

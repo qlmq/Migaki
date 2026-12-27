@@ -150,6 +150,8 @@ def task_folder_problems(folder: Path) -> list[str]:
             for item in getattr(cls, "required_tools", ()):
                 if getattr(item, "description", ""):
                     sources.add(item.description)
+                if getattr(item, "installer", None) is not None:
+                    sources |= item.installer.texts()
     found = []
     for path in sorted(APP_TRANSLATIONS_DIR.glob("*.json")):
         code = path.stem

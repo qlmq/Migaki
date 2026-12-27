@@ -4,8 +4,8 @@ English | [日本語](docs/README.ja.md)
 
 A video processing queue for Windows (PySide6). A job is one input video and
 a list of tasks run in order: DGIndex (for DVD sources), an AviSynth script,
-an ffmpeg encode, super-resolution (FlashVSR+, ReCaVSR, RelayVSR, SeedVR2 or
-SwiftVR), or tasks of your own (a command whose progress is read from its
+an ffmpeg encode, super-resolution (FlashVSR+, ReCaVSR, RelayVSR, RTX VSR,
+SeedVR2 or SwiftVR), or tasks of your own (a command whose progress is read from its
 output). Each task runs as its own process; the output of one task is the input of the next,
 kept in the job's working folder until the job succeeds.
 
@@ -152,8 +152,8 @@ folders deletes those of jobs no longer in the list.
 
 ## Super-resolution
 
-The engines run in their own folders and Python environments. **The tasks need
-these forks**, which have the options Migaki passes (progress as JSON lines,
+The engines run in their own folders and Python environments. **All but RTX VSR
+need these forks**, which have the options Migaki passes (progress as JSON lines,
 cancel through standard input, the encoder's settings); the engines as
 originally published do not have them.
 
@@ -163,10 +163,20 @@ originally published do not have them.
 - SeedVR2: [qlmq/SeedVR](https://github.com/qlmq/SeedVR)
 - SwiftVR: [qlmq/SwiftVR](https://github.com/qlmq/SwiftVR)
 
-Install the ones you want as their README says (the environment and the model
-weights), then set each one's folder as its tool in Preferences > Tools. Its
+Clone the ones you want into `engines\<tool>` in Migaki's folder (`flashvsr`,
+`recavsr`, `relayvsr`, `seedvr`, `swiftvr`) and install them there as their README
+says (the environment and the model weights): they are found without setting a
+path. For one elsewhere, set its folder in Preferences > Tools. An engine's
 Python is `.venv\Scripts\python.exe` there, or the tool `<engine>_python`. The
 docstring of each `studio\tasks\<engine>\main.py` says what it starts.
+
+RTX VSR is NVIDIA's RTX Video Super Resolution, from their `nvidia-vfx` package.
+It upscales, or removes noise or blur at the same size, one frame at a time. It
+needs an RTX GPU (driver 570.65 or newer). To install it, use *Install...* in the
+row `rtxvsr` of Preferences > Tools: it shows what is downloaded (about 2.6 GB)
+and the licenses, and makes a Python environment in `engines\rtxvsr`. Migaki does
+not include `nvidia-vfx`, which is under NVIDIA's own license: it is downloaded from
+NVIDIA to your PC once you have accepted it. To remove it, delete the folder.
 
 The processing presets are each engine's own; the encoding presets (H.264,
 HEVC and AV1 on the CPU or NVENC, FFV1) are shared by all of them and the
@@ -177,7 +187,7 @@ FFmpeg task. The input's audio tracks and chapters are copied to the output.
 After an engine's options change, these check the tasks against it (no GPU):
 
 ```
-.venv\Scripts\python.exe tools\check_engines.py --real <folder of the engines>
+.venv\Scripts\python.exe tools\check_engines.py --real engines
 <FlashVSR+>\.venv\Scripts\python.exe studio\tasks\flashvsr\check_options.py
 ```
 
@@ -200,6 +210,7 @@ cancel. `studio\taskkit\command.py` describes the format, and
 
 Everything stays inside the project folder:
 
+- `engines\` the super-resolution engines
 - `data\` settings, presets, the queue, workflows, window state (`window.ini`)
 - `studio\tasks\<name>\` the task types, built in or your own
 - `.env` machine-specific environment variables (optional, not in git)
@@ -213,7 +224,7 @@ output folders you choose.
 
 | Variable | Effect |
 |---|---|
-| `STUDIO_HOME` | Folder that holds `data\` instead of the project folder (for tests) |
+| `STUDIO_HOME` | Folder that holds `data\` and `engines\` instead of the project folder (for tests) |
 | `STUDIO_TASK_PATH` | More folders of task types, separated by `;` (after `studio\tasks\`) |
 | `STUDIO_NATIVE_FRAME=1` | Normal Windows title bar (menu and toolbar below it) |
 | `STUDIO_MULTI_INSTANCE=1` | Allow more than one window (testing) |

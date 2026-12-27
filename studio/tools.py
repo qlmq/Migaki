@@ -10,7 +10,9 @@ has one path: a task that needs a special build asks for another name (e.g.
 
 A tool without a path is looked for: ``python`` is this app's own Python
 (python.exe, also when the app runs under pythonw.exe); a tool's own
-``fallback``; then ``<name>.exe`` next to the programs that are set, those whose
+``fallback``; a folder's is ``engines/<name>`` in the app's folder, where a tool
+with an ``installer`` is installed (studio/installer.py); a program's is
+ ``<name>.exe`` next to the programs that are set, those whose
 names begin as this one's does first (ffprobe next to the ffmpeg chosen, so the
 two match, rather than next to another program that has one); then PATH.
 """
@@ -26,7 +28,7 @@ from pathlib import Path
 from typing import Callable
 
 from studio.data_files import read_json, set_aside, write_json
-from studio.paths import data_dir
+from studio.paths import data_dir, engines_dir
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,8 @@ class Tool:
     # Where it is when no path is set (None = look as for any tool); e.g. the
     # Python in a program's own folder.
     fallback: Callable[[], str | None] | None = field(default=None, compare=False)
+    # studio.installer.Installer: Preferences > Tools can install it (into engines/<name>).
+    installer: object = field(default=None, compare=False)
 
 
 def tool_of(item: str | Tool) -> Tool:
@@ -76,8 +80,8 @@ def _exists(path: str, tool: Tool) -> bool:
 
 
 # Where a found tool came from (found()'s second value).
-SET, APP, DEFAULT, NEXT_TO, PATH, MISSING, UNSET = (
-    "set", "app", "default", "next to", "PATH", "missing", "unset")
+SET, APP, DEFAULT, ENGINES, NEXT_TO, PATH, MISSING, UNSET = (
+    "set", "app", "default", "engines", "next to", "PATH", "missing", "unset")
 
 
 _IN_PATH: dict[tuple[str, str], tuple[float, str | None]] = {}
@@ -97,7 +101,7 @@ def _in_path(name: str) -> str | None:
 
 def found(name: str, tool: Tool | None = None,
           paths: dict[str, str] | None = None) -> tuple[str | None, str, str]:
-    """(the path or None, where it came from (SET, APP, DEFAULT, NEXT_TO, PATH; MISSING
+    """(the path or None, where it came from (SET, APP, DEFAULT, ENGINES, NEXT_TO, PATH; MISSING
     = the path set is not there, UNSET = not found), the tool it is next to).
     ``paths``: the table to use (default: the saved one)."""
     tool = tool or Tool(name)
@@ -114,7 +118,8 @@ def found(name: str, tool: Tool | None = None,
         if path and _exists(path, tool):
             return path, DEFAULT, ""
     if tool.folder:
-        return None, UNSET, ""
+        folder = engines_dir() / name
+        return (str(folder), ENGINES, "") if folder.is_dir() else (None, UNSET, "")
     def alike(other: str) -> int:      # how many first letters the names share
         return next((i for i, (a, b) in enumerate(zip(name, other)) if a != b),
                     min(len(name), len(other)))

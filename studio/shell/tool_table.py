@@ -3,8 +3,8 @@
 One row per tool the app or a loaded task type uses (``tools.requested``),
 then the tools set in data/tools.json that none uses now (kept, so a task
 folder put back finds its path). Each row: the name (its description as the
-tooltip), the path (empty: where it is found instead, in gray), a browse
-button, whether it is found and which tasks use it. Dropping a program on a
+tooltip), the path (empty: where it is found instead, in gray; a tool that is not
+found and has an installer: "Install...", shell/install_dialog.py), a browse button, whether it is found and which tasks use it. Dropping a program on a
 row sets its path; dropping a folder (or programs) sets every tool found
 there by name (``<folder>\\bin`` too). ``values()`` gives the table to save.
 """
@@ -14,14 +14,15 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QHeaderView, QLineEdit, QTableWidget, QTableWidgetItem,
-    QWidget,
+    QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit, QPushButton,
+    QTableWidget, QTableWidgetItem, QWidget,
 )
 
 from studio import tools
 from studio.branding import APP_NAME
 from studio.shell import theme
 from studio.shell.i18n import tr
+from studio.shell.install_dialog import InstallDialog
 from studio.taskkit.registry import REGISTRY
 from studio.widgets import browse_button
 
@@ -43,11 +44,13 @@ class ToolTable(QTableWidget):
         self.viewport().setAcceptDrops(True)
         self.edits: dict[str, QLineEdit] = {}
         self.specs: dict[str, tools.Tool] = {}
+        self.install_buttons: dict[str, QPushButton] = {}
         saved = tools.configured()
         wanted = tools.requested(REGISTRY.ordered() if task_types is None else task_types)
         for name, request in wanted.items():
             self._add_row(name, request.tool, saved.get(name, ""), self._users(request),
-                          self._description(request))
+                          self._description(request),
+                          request.described_by.tr if request.described_by is not None else tr)
         for name, path in saved.items():
             if name not in wanted:
                 self._add_row(name, tools.Tool(name), path, tr("(no task now)"), "")
@@ -68,7 +71,7 @@ class ToolTable(QTableWidget):
         return request.described_by.tr(text) if request.described_by is not None else tr(text)
 
     def _add_row(self, name: str, tool: tools.Tool, path: str, users: str,
-                 description: str) -> None:
+                 description: str, translate=tr) -> None:
         row = self.rowCount()
         self.insertRow(row)
         item = QTableWidgetItem(name)
@@ -83,7 +86,8 @@ class ToolTable(QTableWidget):
         edit.setFrame(False)
         edit.setToolTip(tip)
         edit.textChanged.connect(self.refresh)
-        self.setCellWidget(row, PATH, edit)
+        self.setCellWidget(row, PATH, edit if tool.installer is None
+                           else self._with_install(name, tool, edit, translate))
         browse = browse_button(self, tr("Choose the folder...") if tool.folder
                                else tr("Choose the program..."), lambda n=name: self._browse(n))
         self.setCellWidget(row, BROWSE, browse)
@@ -93,6 +97,27 @@ class ToolTable(QTableWidget):
         self.setItem(row, USERS, users_item)
         self.edits[name] = edit
         self.specs[name] = tool
+
+    def _with_install(self, name: str, tool: tools.Tool, edit: QLineEdit, translate) -> QWidget:
+        holder = QWidget(self)
+        line = QHBoxLayout(holder)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(4)
+        line.addWidget(edit, 1)
+        button = QPushButton(tr("Install..."), holder)
+        button.setToolTip(tr("Shows what is downloaded and its licenses first"))
+        button.clicked.connect(lambda _checked=False: self._install(name, tool, translate))
+        line.addWidget(button)
+        self.install_buttons[name] = button
+        return holder
+
+    def _install(self, name: str, tool: tools.Tool, translate) -> None:
+        dialog = InstallDialog(self, tool.installer, translate)
+        dialog.exec()
+        if dialog.installed is not None:
+            self.edits[name].clear()       # found in engines/ without a path
+        dialog.deleteLater()
+        self.refresh()
 
     def values(self) -> dict[str, str]:
         return {name: edit.text().strip() for name, edit in self.edits.items()}
@@ -116,6 +141,9 @@ class ToolTable(QTableWidget):
                     edit.setPlaceholderText(tr("{path} (PATH)").format(path=path))
                 else:
                     edit.setPlaceholderText(path)
+            if name in self.install_buttons:
+                self.install_buttons[name].setVisible(
+                    path is None and not tool.installer.folder.exists())
             state = self.item(row, STATE)
             if path is not None:
                 state.setText("✓")

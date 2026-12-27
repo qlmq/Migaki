@@ -1,10 +1,11 @@
 """Where the app keeps its files.
 
 Everything is inside the project folder (data/ for settings, presets, the
-queue, workflows and window state; the task types are code, in studio/tasks/). The exceptions are the job
+queue, workflows and window state; engines/ for the engines the app installs; the task
+types are code, in studio/tasks/). The exceptions are the job
 working folders (the files passed between tasks), under the system temporary
 folder unless another folder is set in Preferences, and the output folders the
-user picks. ``<PREFIX>HOME`` (STUDIO_HOME) moves data/ elsewhere,
+user picks. ``<PREFIX>HOME`` (STUDIO_HOME) moves data/ and engines/ elsewhere,
 e.g. to test without touching the real queue.
 """
 
@@ -27,6 +28,12 @@ def home_dir() -> Path:
 
 def data_dir() -> Path:
     return home_dir() / "data"
+
+
+def engines_dir() -> Path:
+    """Where the engines the app installs are (studio/installer.py), a folder per tool:
+    ``engines/<tool>`` is found without a path in Preferences > Tools."""
+    return home_dir() / "engines"
 
 
 def task_data_dir(type_id: str) -> Path:
