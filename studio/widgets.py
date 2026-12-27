@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette
+from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import (
+    QColor, QFont, QFontMetrics, QPainter, QPalette, QTextDocument, QTextOption,
+)
 from PySide6.QtWidgets import (
-    QAbstractScrollArea, QAbstractSpinBox, QApplication, QComboBox, QGridLayout, QHBoxLayout,
-    QLabel, QMenu, QMessageBox, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+    QAbstractScrollArea, QAbstractSpinBox, QApplication, QComboBox, QFrame, QGridLayout,
+    QHBoxLayout, QLabel, QMenu, QMessageBox, QSizePolicy, QSplitter, QSplitterHandle, QTextEdit,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
 from studio import icons
@@ -191,6 +194,175 @@ class ElidedLabel(QLabel):
         painter.setPen(self.palette().color(self.foregroundRole()))
         painter.drawText(self.rect(), self.alignment(), self.fontMetrics().elidedText(
             self.text(), Qt.TextElideMode.ElideRight, self.width()))
+
+
+class WrappedText(QTextEdit):
+    """Read-only text that takes the width it gets and the height it needs: long names and
+    paths, also without spaces, go on in the next line instead of making the window's part
+    they are in wider (a QLabel asks for its longest word). It can be selected and copied."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setAcceptRichText(False)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.viewport().setAutoFillBackground(False)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.document().setDocumentMargin(0)
+        policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, text: str) -> None:
+        """Plain text always (names and errors have any characters)."""
+        if text != self.toPlainText():
+            self.setPlainText(text)
+            self.updateGeometry()
+
+    def heightForWidth(self, width: int) -> int:
+        document = QTextDocument()
+        document.setDocumentMargin(0)
+        document.setDefaultFont(self.font())
+        document.setDefaultTextOption(self.document().defaultTextOption())
+        document.setPlainText(self.toPlainText())
+        document.setTextWidth(max(1, width))
+        return round(document.size().height() + 0.499)
+
+    def sizeHint(self) -> QSize:
+        widest = max((self.fontMetrics().horizontalAdvance(line)
+                      for line in self.toPlainText().split("\n")), default=0) + 2
+        return QSize(widest, self.heightForWidth(widest))
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, self.fontMetrics().height())
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()          # (all of it shows: the page scrolls)
+
+
+# -- splitters --------------------------------------------------------------------------
+class _GripHandle(QSplitterHandle):
+    """A splitter handle that shows it can be dragged: a faint line with a grip in the
+    middle, in the accent color while the mouse is over it."""
+
+    def __init__(self, orientation, parent):
+        super().__init__(orientation, parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setToolTip(tr("Drag to resize"))
+        self._ignore_drag = False
+
+    def mousePressEvent(self, event):
+        self._ignore_drag = False
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.splitter().foldable:
+            self._ignore_drag = True    # the handle moves away from the mouse: no drag
+            self.splitter().toggle_fold()
+
+    def mouseMoveEvent(self, event):
+        if not self._ignore_drag:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._ignore_drag = False
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        hover = self.underMouse()
+        r = QRectF(self.rect())
+        vertical = self.orientation() == Qt.Orientation.Vertical   # stacked: a horizontal bar
+        line = theme.color("accent" if hover else "border")
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(line)
+        if vertical:
+            painter.drawRect(QRectF(r.left() + 4, r.center().y() - 0.5, r.width() - 8, 1))
+            grip = QRectF(r.center().x() - 22, r.center().y() - 2.5, 44, 5)
+        else:
+            painter.drawRect(QRectF(r.center().x() - 0.5, r.top() + 4, 1, r.height() - 8))
+            grip = QRectF(r.center().x() - 2.5, r.center().y() - 22, 5, 44)
+        painter.setBrush(theme.color("accent" if hover else "muted"))
+        painter.drawRoundedRect(grip, 2.5, 2.5)
+
+    def enterEvent(self, event):
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.update()
+        super().leaveEvent(event)
+
+
+class GripSplitter(QSplitter):
+    HANDLE = 11         # px
+
+    def __init__(self, orientation, parent=None):
+        super().__init__(orientation, parent)
+        self.setHandleWidth(self.HANDLE)
+        self.foldable = False
+        self._unfolded: list[int] = []      # the sizes to go back to
+        self.splitterMoved.connect(self._moved)
+
+    def createHandle(self):
+        return _GripHandle(self.orientation(), self)
+
+    # ---- folding one part away, so that the other has all the room
+
+    def set_foldable(self, part: int, tip: str, margin: int = 0):
+        """A double click on the handle folds this part (0 or 1) away, and back. margin:
+        kept free beside the folded part, where the window's edge would be in the way."""
+        self.foldable = True
+        self._part, self._margin = part, margin
+        self.setCollapsible(part, False)        # only so, not by dragging
+        self.handle(1).setToolTip(tr("Drag to resize") + "\n" + tip)
+
+    def folded(self) -> bool:
+        return bool(self._unfolded)
+
+    def toggle_fold(self):
+        if self.folded():
+            sizes = self._unfolded
+            self._set_folded([])
+            self.setSizes(sizes)
+        else:
+            self.fold(self.sizes())
+
+    def fold(self, sizes: list[int]):
+        """Fold; sizes are the ones to go back to."""
+        self._set_folded(sizes)
+        self.setSizes([0 if i == self._part else sum(sizes) for i in range(2)])
+
+    def unfolded_sizes(self) -> str:
+        """The sizes to go back to, to be saved with ``saveState`` ("" = not folded)."""
+        return " ".join(map(str, self._unfolded))
+
+    def restore_fold(self, saved):
+        """After ``restoreState``: folded as it was (``unfolded_sizes``)."""
+        self.setHandleWidth(self.HANDLE)        # (the state of another version has its own)
+        sizes = [int(part) for part in str(saved or "").split() if part.isdigit()]
+        if len(sizes) == 2 and sum(sizes):
+            self.fold(sizes)
+
+    def _set_folded(self, sizes: list[int]):
+        self._unfolded = sizes
+        self.setCollapsible(self._part, bool(sizes))
+        margins = [0, 0, 0, 0]
+        if sizes and self._margin:
+            side = self._part * 2 + (self.orientation() == Qt.Orientation.Vertical)
+            margins[side] = self._margin
+        self.setContentsMargins(*margins)
+
+    def _moved(self, *_):
+        if self.folded() and self.sizes()[self._part] > 0:       # dragged open
+            self._set_folded([])
 
 
 # -- path fields ------------------------------------------------------------------------

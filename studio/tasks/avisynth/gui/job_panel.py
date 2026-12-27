@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 
 from studio import icons
 from studio.shell import theme as app_theme
-from studio.widgets import PresetRow, Section, ignore_wheel, page_layout
+from studio.widgets import GripSplitter, PresetRow, Section, ignore_wheel, page_layout
 
 from ..core import avs
 from ..core.encoder import job_template, template_text
@@ -30,7 +30,6 @@ from .template_list import (
     ask_template_name, confirm_delete, save_template, template_items, template_organizer,
 )
 from .variable_menu import variable_button
-from .widgets import GripSplitter
 
 # English; translated where shown (main.translatable_strings lists them).
 FOLD_TIP = "Double-click: only the script / back"

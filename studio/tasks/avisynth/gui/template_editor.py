@@ -15,11 +15,11 @@ from ..i18n import tr
 from ..core import avs
 from studio import icons
 from studio.grouped_choice import ArrangeDialog
+from studio.widgets import GripSplitter
 
 from . import template_list
 from .code_editor import CodeEditor
 from .variable_menu import variable_button
-from .widgets import GripSplitter
 
 HELP_AVS = ("The button at the top right lists the variables, the directives and a few examples; "
             "Ctrl+Space suggests them while typing. A job's parameters (name=value) are "

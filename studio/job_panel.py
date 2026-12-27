@@ -41,7 +41,7 @@ from studio.shell.i18n import tr
 from studio.task_choice import TaskChooser
 from studio.taskkit.base import TaskEditor
 from studio.taskkit.registry import REGISTRY
-from studio.widgets import ElidedLabel, Section, discard, ignore_wheel, page_layout
+from studio.widgets import ElidedLabel, Section, WrappedText, discard, ignore_wheel, page_layout
 from studio.workflow_lists import workflow_arrangement, workflow_items, workflow_organizer
 
 MIXED_TEXT = "(mixed)"
@@ -145,7 +145,7 @@ class JobPanel(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
-        self.selection_label = QLabel(self)
+        self.selection_label = WrappedText(self)     # (a file name of any length)
         layout.addWidget(self.selection_label)
 
         # -- the workflow: the saved one the tasks are, to choose another, save, manage ------
@@ -185,10 +185,7 @@ class JobPanel(QWidget):
         workflow_row.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.workflow_holder)
         # What is to be known about the selected jobs as a whole, with what can be done.
-        self.notice = QLabel(self)
-        self.notice.setWordWrap(True)
-        self.notice.setTextFormat(Qt.TextFormat.PlainText)     # (errors have any characters)
-        self.notice.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.notice = WrappedText(self)
         self.match_button = QPushButton(tr("Give all of them the first job's tasks..."), self)
         self.match_button.clicked.connect(lambda: self.match_tasks())
         self.log_button = QPushButton(tr("Show the log"), self)
@@ -212,8 +209,7 @@ class JobPanel(QWidget):
             tr("Add a task (after the one shown)"),
             lambda: self._choose_task(self._add_position(), global_rect(self.add_button)))
         layout.addWidget(self.bar)
-        self.tasks_note = QLabel(self)
-        self.tasks_note.setWordWrap(True)
+        self.tasks_note = WrappedText(self)
         theme.muted(self.tasks_note)
         layout.addWidget(self.tasks_note)
 

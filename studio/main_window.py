@@ -1,7 +1,9 @@
 """Main window: job list | settings / job log / info, with the overall log below.
 
 The job list is drawn like AvsBatch's (three lines per job, a status stripe on
-the left, see job_list.py).
+the left, see job_list.py). A double click on the handle beside the settings, or above the
+overall log, folds that part away, and back. The toolbar's items and their order are the
+user's (toolbar.py).
 """
 
 from __future__ import annotations
@@ -15,14 +17,14 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QLabel, QMainWindow, QMenu, QMessageBox,
-    QPlainTextEdit, QSizePolicy, QSplitter, QTabWidget, QTextBrowser, QToolBar, QToolButton,
-    QWidget,
+    QPlainTextEdit, QSizePolicy, QTabWidget, QTextBrowser, QToolBar, QToolButton, QWidget,
+    QWidgetAction,
 )
 
-from studio import data_files, icons, memory, tools
+from studio import data_files, icons, memory, toolbar, tools
 from studio.branding import APP_NAME
 from studio.grouped_choice import GroupedCombo, category_label, fill_choices
 from studio.job_list import JobList, format_clock
@@ -44,8 +46,9 @@ from studio.paths import data_dir, window_settings
 from studio.shell import theme
 from studio.shell.i18n import tr
 from studio.shell.preferences import PreferencesDialog
-from studio.shell.title_bar import TitleBar, WindowsFrame, custom_frame_wanted
+from studio.shell.title_bar import RESIZE_BORDER, TitleBar, WindowsFrame, custom_frame_wanted
 from studio.taskkit.registry import PATH_VARIABLE, REGISTRY, TASKS_DIR, private_task_ids
+from studio.widgets import GripSplitter
 from studio.workflow_lists import workflow_arrangement, workflow_items, workflow_organizer
 
 LEVEL_ROLES = {"info": "info", "ok": "success", "warn": "warning", "error": "error"}
@@ -89,6 +92,7 @@ class MainWindow(QMainWindow):
         self.job_log.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.job_log.setStyleSheet("font-family: Consolas, 'MS Gothic', monospace;")
         self.info = QTextBrowser(self)
+        self.info.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
 
         self.tabs = QTabWidget(self)
         self.tabs.addTab(self.job_panel, tr("Settings"))
@@ -100,16 +104,20 @@ class MainWindow(QMainWindow):
         self._events: list[tuple[str, str, str]] = []   # (time, level, message), to color again
         self._job_states: dict[str, tuple] = {}   # job id -> the state last shown (_job_updated)
 
-        self.top_split = QSplitter(Qt.Orientation.Horizontal, self)
+        self.top_split = GripSplitter(Qt.Orientation.Horizontal, self)
         self.top_split.addWidget(self.job_list)
         self.top_split.addWidget(self.tabs)
         self.top_split.setStretchFactor(0, 2)
         self.top_split.setStretchFactor(1, 3)
-        self.main_split = QSplitter(Qt.Orientation.Vertical, self)
+        self.main_split = GripSplitter(Qt.Orientation.Vertical, self)
         self.main_split.addWidget(self.top_split)
         self.main_split.addWidget(self.global_log)
         self.main_split.setStretchFactor(0, 4)
         self.main_split.setStretchFactor(1, 1)
+        # (beside a folded part: the window's edge, which resizes the window)
+        self.top_split.set_foldable(1, tr("Double-click: hide the settings / back"),
+                                    RESIZE_BORDER)
+        self.main_split.set_foldable(1, tr("Double-click: hide the log / back"), RESIZE_BORDER)
         self.setCentralWidget(self.main_split)
 
         self._build_toolbar()
@@ -124,13 +132,7 @@ class MainWindow(QMainWindow):
             self.setMenuWidget(self.title_bar)
             self._frame = WindowsFrame(self, self.title_bar)
         else:
-            self.toolbar.addAction(icons.icon("settings", self), tr("Preferences..."),
-                                   lambda: self._preferences())
             self.addToolBar(self.toolbar)
-        # The toolbar's buttons with text: the icon centred on the text, a little apart.
-        icons.text_beside_icon(
-            button for button in self.toolbar.findChildren(QToolButton)
-            if button.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self._frame_installed = False
 
         # -- runner -----------------------------------------------------------
@@ -187,20 +189,44 @@ class MainWindow(QMainWindow):
 
     # -- toolbar ----------------------------------------------------------------
     def _build_toolbar(self) -> None:
+        """Every item there can be (``self._tool_items``: by its name in toolbar.py, the
+        actions that show it), then those chosen on the toolbar (``show_toolbar``). The items'
+        widgets are kept for as long as the window, on the toolbar or not."""
         bar = self.toolbar = QToolBar("main", self)
         bar.setMovable(False)
+        bar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        bar.customContextMenuRequested.connect(self._toolbar_menu)
+        self._tool_items: dict[str, list[QAction]] = {}
+        self._gaps: list[QAction] = []          # separators and spaces, made for each layout
+        self.counts_separator: QAction | None = None
+        buttons: list[QToolButton] = []
         bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         bar.setIconSize(QSize(icons.SIZE, icons.SIZE))
 
-        def action(icon_name, text, slot, shortcut=None):
+        def item(name: str, *widgets: QWidget) -> None:
+            """What shows the item ``name``."""
+            for widget in widgets:
+                shown = QWidgetAction(self)
+                shown.setDefaultWidget(widget)
+                self._tool_items.setdefault(name, []).append(shown)
+
+        def button_for(act: QAction) -> QToolButton:
+            button = QToolButton(bar)
+            button.setToolButtonStyle(bar.toolButtonStyle())
+            button.setIconSize(bar.iconSize())
+            button.setDefaultAction(act)
+            buttons.append(button)
+            return button
+
+        def action(name, icon_name, text, slot):
             act = QAction(icons.icon(icon_name, self), text, self)
             act.triggered.connect(slot)
-            if shortcut:
-                act.setShortcut(QKeySequence(shortcut))
-            bar.addAction(act)
+            item(name, button_for(act))
             return act
 
-        action("add", tr("Add..."), self._add_dialog, "Ctrl+O")
+        add = action("add", "add", tr("Add..."), self._add_dialog)
+        add.setShortcut(QKeySequence("Ctrl+O"))
+        self.addAction(add)         # (the key works also without the button)
         # The tasks that added or dropped files get.
         self.workflow_combo = GroupedCombo(self)
         self.workflow_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
@@ -214,37 +240,32 @@ class MainWindow(QMainWindow):
         self.new_jobs_label.setContentsMargins(6, 0, 4, 0)
         self.new_jobs_label.setToolTip(self.workflow_combo.toolTip())
         theme.muted(self.new_jobs_label)
-        self.new_jobs_action = bar.addWidget(self.new_jobs_label)
-        bar.addWidget(self.workflow_combo)
+        item("workflow", self.new_jobs_label, self.workflow_combo)
+        self.new_jobs_action = self._tool_items["workflow"][0]
         self._fill_workflows()
-        bar.addSeparator()
 
-        def menu_button(act: QAction) -> QMenu:
+        def menu_button(name: str, act: QAction) -> QMenu:
             """A toolbar button for ``act`` with a menu at its arrow."""
-            button = QToolButton(bar)
-            button.setToolButtonStyle(bar.toolButtonStyle())   # as the toolbar's own
-            button.setIconSize(bar.iconSize())
-            button.setDefaultAction(act)
+            button = button_for(act)
             button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
             button.setMenu(QMenu(button))
-            bar.addWidget(button)
+            item(name, button)
             return button.menu()
 
         self.start_action = QAction(icons.icon("start", self), tr("Start"), self)
         self.start_action.setToolTip(tr("Run the waiting jobs, from the top of the list"))
         self.start_action.triggered.connect(self._start)
-        menu = menu_button(self.start_action)
+        menu = menu_button("start", self.start_action)
         menu.addAction(tr("Run all waiting jobs"), self._start)
         menu.addAction(tr("Run only the selected jobs"), self._start_selected)
         self.stop_action = QAction(icons.icon("stop", self), tr("Stop"), self)
         self.stop_action.setToolTip(tr("Cancel the running job and stop"))
         self.stop_action.triggered.connect(self._stop)
-        menu = menu_button(self.stop_action)
+        menu = menu_button("stop", self.stop_action)
         menu.addAction(tr("Cancel the running job and stop"), self._stop)
         self.stop_after_action = menu.addAction(tr("Stop when the running job is done"))
         self.stop_after_action.setCheckable(True)
         self.stop_after_action.triggered.connect(self._stop_after_current)
-        bar.addSeparator()
         # Delete: the button removes the selected jobs, its menu removes by status.
         # The Delete key only while the job list has the focus: it is also pressed in the
         # settings' fields and lists.
@@ -254,7 +275,7 @@ class MainWindow(QMainWindow):
         remove_selected.triggered.connect(self._remove_selected)
         self.delete_key = self._list_key(QKeySequence.StandardKey.Delete, self._remove_selected)
         self.duplicate_key = self._list_key("Ctrl+D", self._duplicate)
-        menu = menu_button(remove_selected)
+        menu = menu_button("remove", remove_selected)
         menu.addAction(tr("Remove selected jobs"), self._remove_selected)
         menu.addSeparator()
         menu.addAction(tr("Remove finished jobs"), lambda: self._remove_by_status(
@@ -269,22 +290,105 @@ class MainWindow(QMainWindow):
             tr("Removed {count} job(s)")))
         menu.addSeparator()
         menu.addAction(tr("Remove unused working folders..."), self._remove_unused_work_dirs)
-        action("requeue", tr("Requeue"), self._requeue)
-        skip = action("skip", tr("Skip"), self._toggle_skip)
+        action("requeue", "requeue", tr("Requeue"), self._requeue)
+        skip = action("skip", "skip", tr("Skip"), self._toggle_skip)
         skip.setToolTip(tr("Skip: the queue does not run the selected jobs (their settings can "
                            "still be edited); again, or Requeue, to run them"))
-        spacer = QWidget(self)
-        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        bar.addWidget(spacer)
-        # Queue state | job counts, split like the toolbar's button groups.
+        duplicate = action("duplicate", "duplicate", tr("Duplicate"), self._duplicate)
+        duplicate.setToolTip(tr("Add a copy of the selected jobs (Ctrl+D in the list)"))
         self.queue_label = QLabel(self)
         self.queue_label.setContentsMargins(6, 0, 6, 0)  # like a tool button's padding
-        bar.addWidget(self.queue_label)
-        self.counts_separator = bar.addSeparator()
+        item("queue", self.queue_label)
         self.counts_label = QLabel(self)
         self.counts_label.setContentsMargins(6, 0, 6, 0)
-        bar.addWidget(self.counts_label)
+        item("counts", self.counts_label)
+        if not custom_frame_wanted():       # (else beside the minimize button)
+            action("preferences", "settings", tr("Preferences..."), lambda: self._preferences())
+        # The icons centred on the text, a little apart.
+        icons.text_beside_icon(buttons)
+        self._tooltips = {act: act.toolTip() for act in
+                          (button.defaultAction() for button in buttons)}
+        self.show_toolbar(toolbar.load(), toolbar.load_unlabeled())
         bar.installEventFilter(self)
+
+    def show_toolbar(self, names: list[str], unlabeled: set[str] | None = None) -> None:
+        """Put these items (toolbar.py) on the toolbar, from left to right; ``unlabeled``: the
+        ones without their label (None: as they are)."""
+        bar = self.toolbar
+        if unlabeled is not None:
+            self._show_labels(unlabeled)
+        for act in bar.actions():
+            bar.removeAction(act)
+        for act in self._gaps:
+            act.deleteLater()
+        self._gaps = []
+        # (a label's own state: _fit_toolbar and _update_queue_label hide it when needed)
+        self._shown_items = list(names)
+        for name in [*names, "preferences"]:
+            if name in toolbar.GAPS:
+                gap = QAction(self) if name == toolbar.SEPARATOR else QWidgetAction(self)
+                if name == toolbar.SEPARATOR:
+                    gap.setSeparator(True)
+                else:
+                    spacer = QWidget(bar)
+                    spacer.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                         QSizePolicy.Policy.Preferred)
+                    gap.setDefaultWidget(spacer)
+                self._gaps.append(gap)
+                bar.addAction(gap)
+            else:
+                bar.addActions(self._tool_items.get(name, []))
+        # The counts are not there without jobs, nor the separator that sets them apart.
+        self.counts_separator = None
+        actions = bar.actions()
+        if "counts" in names:
+            at = actions.index(self._tool_items["counts"][0])
+            self.counts_separator = next(
+                (actions[i] for i in (at - 1, at + 1)
+                 if 0 <= i < len(actions) and actions[i].isSeparator()), None)
+        self._update_queue_label()
+
+    def _show_labels(self, unlabeled: set[str]) -> None:
+        self._unlabeled = set(unlabeled)
+        for name in toolbar.ICONS:
+            button = self._tool_items[name][0].defaultWidget()
+            if not isinstance(button, QToolButton):     # (the workflow: _fit_toolbar)
+                continue
+            act = button.defaultAction()
+            title, tip = act.text().rstrip("."), self._tooltips[act]
+            if name in unlabeled:
+                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+                # What the button is, before what it does.
+                act.setToolTip(tip if tip.startswith(title) else f"{title}\n{tip}")
+            else:
+                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+                act.setToolTip(tip)
+
+    def _toolbar_menu(self, pos) -> None:
+        """A right click on an item: its label, hide it, or all that Preferences > Toolbar
+        offers."""
+        act = self.toolbar.actionAt(pos)
+        name = next((n for n, actions in self._tool_items.items() if act in actions), "")
+        menu = QMenu(self)
+        if name in self._shown_items:
+            if name in toolbar.ICONS:
+                label = menu.addAction(tr("Show its label"), lambda: self._switch_label(name))
+                label.setCheckable(True)
+                label.setChecked(name not in self._unlabeled)
+            menu.addAction(tr("Hide {name} from the toolbar").format(name=toolbar.texts()[name]),
+                           lambda: self._hide_item(name))
+        menu.addAction(tr("Arrange the toolbar..."), lambda: self._preferences(("", "toolbar")))
+        menu.exec(self.toolbar.mapToGlobal(pos))
+
+    def _switch_label(self, name: str) -> None:
+        unlabeled = self._unlabeled ^ {name}
+        toolbar.save_unlabeled(unlabeled)
+        self.show_toolbar(self._shown_items, unlabeled)
+
+    def _hide_item(self, name: str) -> None:
+        names = [n for n in self._shown_items if n != name]
+        toolbar.save(names)
+        self.show_toolbar(names)
 
     def eventFilter(self, watched, event) -> bool:
         if watched is self.toolbar and event.type() == QEvent.Type.Resize:
@@ -294,6 +398,11 @@ class MainWindow(QMainWindow):
     def _fit_toolbar(self) -> None:
         """"New jobs:" only while all of the toolbar has room: the counts at its end would
         go into its "»" menu first."""
+        if "workflow" not in self._shown_items:
+            return
+        if "workflow" in self._unlabeled:
+            self.new_jobs_action.setVisible(False)
+            return
         needed = self.toolbar.sizeHint().width()
         if not self.new_jobs_action.isVisible():
             # (Some more than it needs: the counts change every second.)
@@ -356,6 +465,7 @@ class MainWindow(QMainWindow):
 
     def _preferences(self, page: tuple[str, str] | None = None, detail: str = "") -> None:
         dialog = PreferencesDialog(self, page, detail)
+        dialog.toolbar.changed.connect(self.show_toolbar)
         dialog.exec()
         dialog.deleteLater()
         # Also after Cancel: a task's settings may be files saved at once (templates).
@@ -498,10 +608,8 @@ class MainWindow(QMainWindow):
             + (tr("; {count} could not be removed (in use?)").format(count=len(left)) if left else ""))
 
     def _move_selected_to(self, row: int) -> None:
-        jobs = self.selected_jobs()
-        self.model.move(jobs, row)
-        self._reselect(jobs)
-        self._schedule_save()
+        if self.model.move(self.selected_jobs(), row):
+            self._schedule_save()
 
     def _requeue(self) -> None:
         with self.runner.lock:
@@ -739,8 +847,9 @@ class MainWindow(QMainWindow):
             items.append(item)
         self.counts_label.setText("&nbsp;&nbsp;&nbsp;".join(items))
         self.counts_label.setToolTip("\n".join(parts))
-        self.counts_separator.setVisible(bool(parts))
-        self.counts_label.setVisible(bool(parts))
+        self._tool_items["counts"][0].setVisible(bool(parts))
+        if self.counts_separator is not None:
+            self.counts_separator.setVisible(bool(parts))
         self._fit_toolbar()
 
     @staticmethod
@@ -894,6 +1003,7 @@ class MainWindow(QMainWindow):
                 splitter.restoreState(settings.value(key))
             else:
                 splitter.setSizes([560, 840] if splitter is self.top_split else [680, 220])
+            splitter.restore_fold(settings.value(key + "_unfolded"))
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -935,8 +1045,9 @@ class MainWindow(QMainWindow):
             return
         settings = window_settings()
         settings.setValue("geometry", self.saveGeometry())
-        settings.setValue("top_split", self.top_split.saveState())
-        settings.setValue("main_split", self.main_split.saveState())
+        for key, splitter in (("top_split", self.top_split), ("main_split", self.main_split)):
+            settings.setValue(key, splitter.saveState())
+            settings.setValue(key + "_unfolded", splitter.unfolded_sizes())
         self.model.save()
         self.notifier.clear()
         event.accept()

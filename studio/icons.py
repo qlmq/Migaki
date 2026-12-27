@@ -53,6 +53,8 @@ GLYPHS = {
     "move_to": ("\ue8de", None, QStyle.StandardPixmap.SP_DirLinkIcon),
     "sort": ("\ue8cb", None, QStyle.StandardPixmap.SP_FileDialogListView),
 }
+# Glyphs that fill their square, where the others leave a margin: drawn smaller.
+SCALES = {"requeue": 0.875}
 
 
 @functools.cache
@@ -65,16 +67,16 @@ def font_family() -> str | None:
 class _GlyphEngine(QIconEngine):
     """A glyph of the icon font, drawn in a theme color when the icon is shown."""
 
-    def __init__(self, family: str, glyph: str, role: str):
+    def __init__(self, family: str, glyph: str, role: str, scale: float = 1.0):
         super().__init__()
-        self.family, self.glyph, self.role = family, glyph, role
+        self.family, self.glyph, self.role, self.scale = family, glyph, role, scale
 
     def paint(self, painter: QPainter, rect: QRect, mode: QIcon.Mode, state: QIcon.State) -> None:
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         font = QFont(self.family)
-        font.setPixelSize(max(1, min(rect.width(), rect.height())))
+        font.setPixelSize(max(1, round(min(rect.width(), rect.height()) * self.scale)))
         painter.setFont(font)
         painter.setPen(theme.color("muted" if mode == QIcon.Mode.Disabled else self.role))
         painter.drawText(QRectF(rect), Qt.AlignmentFlag.AlignCenter, self.glyph)
@@ -94,7 +96,7 @@ class _GlyphEngine(QIconEngine):
         return pixmap
 
     def clone(self) -> QIconEngine:
-        return _GlyphEngine(self.family, self.glyph, self.role)
+        return _GlyphEngine(self.family, self.glyph, self.role, self.scale)
 
 
 class _BesideTextStyle(QProxyStyle):
@@ -203,7 +205,7 @@ def icon(name: str, widget: QWidget) -> QIcon:
     family = font_family()
     if family is None:
         return widget.style().standardIcon(fallback)
-    return QIcon(_GlyphEngine(family, glyph, role or "icon"))
+    return QIcon(_GlyphEngine(family, glyph, role or "icon", SCALES.get(name, 1.0)))
 
 
 def tool_button(parent: QWidget | None, name: str, tooltip: str, slot=None,

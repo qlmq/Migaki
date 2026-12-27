@@ -6,14 +6,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QEvent, QFileInfo, QObject, QRect, QRectF, QSize, Qt, QTimer, Signal,
+    QEvent, QFileInfo, QObject, QRect, QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (
     QBrush, QColor, QIcon, QPainter, QPixmap,
 )
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QColorDialog, QHBoxLayout, QSplitter, QSplitterHandle, QToolButton,
-    QWidget,
+    QAbstractItemView, QButtonGroup, QColorDialog, QHBoxLayout, QToolButton, QWidget,
 )
 from studio.shell import theme as app_theme
 
@@ -225,108 +224,3 @@ class BackgroundPicker(QWidget):
         self.custom.setIcon(self._icon(self.custom_value))
         self.custom.setChecked(True)
         self._chosen(self.custom_value)
-
-
-class _GripHandle(QSplitterHandle):
-    """A splitter handle that shows it can be dragged: a faint line with a grip in the
-    middle, in the accent color while the mouse is over it."""
-
-    def __init__(self, orientation, parent):
-        super().__init__(orientation, parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.setToolTip(tr("Drag to resize"))
-        self._ignore_drag = False
-
-    def mousePressEvent(self, event):
-        self._ignore_drag = False
-        super().mousePressEvent(event)
-
-    def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self.splitter().foldable:
-            self._ignore_drag = True    # the handle moves away from the mouse: no drag
-            self.splitter().toggle_fold()
-
-    def mouseMoveEvent(self, event):
-        if not self._ignore_drag:
-            super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event):
-        self._ignore_drag = False
-        super().mouseReleaseEvent(event)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        hover = self.underMouse()
-        r = QRectF(self.rect())
-        vertical = self.orientation() == Qt.Orientation.Vertical   # stacked: a horizontal bar
-        line = app_theme.color("accent" if hover else "border")
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(line)
-        if vertical:
-            painter.drawRect(QRectF(r.left() + 4, r.center().y() - 0.5, r.width() - 8, 1))
-            grip = QRectF(r.center().x() - 22, r.center().y() - 2.5, 44, 5)
-        else:
-            painter.drawRect(QRectF(r.center().x() - 0.5, r.top() + 4, 1, r.height() - 8))
-            grip = QRectF(r.center().x() - 2.5, r.center().y() - 22, 5, 44)
-        painter.setBrush(app_theme.color("accent" if hover else "muted"))
-        painter.drawRoundedRect(grip, 2.5, 2.5)
-
-    def enterEvent(self, event):
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self.update()
-        super().leaveEvent(event)
-
-
-class GripSplitter(QSplitter):
-    def __init__(self, orientation, parent=None):
-        super().__init__(orientation, parent)
-        self.setHandleWidth(11)
-        self.foldable = False
-        self._unfolded: list[int] = []      # the sizes to go back to
-        self.splitterMoved.connect(self._moved)
-
-    def createHandle(self):
-        return _GripHandle(self.orientation(), self)
-
-    # ---- folding one part away, so that the other has all the room
-
-    def set_foldable(self, part: int, tip: str, margin: int = 0):
-        """A double click on the handle folds this part (0 or 1) away, and back. margin:
-        kept free beside the folded part, where the window's edge would be in the way."""
-        self.foldable = True
-        self._part, self._margin = part, margin
-        self.setCollapsible(part, False)        # only so, not by dragging
-        self.handle(1).setToolTip(tr("Drag to resize") + "\n" + tip)
-
-    def folded(self) -> bool:
-        return bool(self._unfolded)
-
-    def toggle_fold(self):
-        if self.folded():
-            sizes = self._unfolded
-            self._set_folded([])
-            self.setSizes(sizes)
-        else:
-            self.fold(self.sizes())
-
-    def fold(self, sizes: list[int]):
-        """Fold; sizes are the ones to go back to."""
-        self._set_folded(sizes)
-        self.setSizes([0 if i == self._part else sum(sizes) for i in range(2)])
-
-    def _set_folded(self, sizes: list[int]):
-        self._unfolded = sizes
-        self.setCollapsible(self._part, bool(sizes))
-        margins = [0, 0, 0, 0]
-        if sizes and self._margin:
-            side = self._part * 2 + (self.orientation() == Qt.Orientation.Vertical)
-            margins[side] = self._margin
-        self.setContentsMargins(*margins)
-
-    def _moved(self, *_):
-        if self.folded() and self.sizes()[self._part] > 0:       # dragged open
-            self._set_folded([])

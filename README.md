@@ -25,6 +25,9 @@ window (and, if you answer y, on the desktop and in the Start menu).
 
 The window is in English or Japanese (Preferences > General > Language, from
 the next start), with light and dark color presets (Preferences > Colors).
+Preferences > Toolbar chooses the toolbar's items, their order (drag them) and
+which show a label; a right click on a button hides it or its label. A double click on the handle beside the
+settings, or on the one above the log, folds that part away, and back.
 
 ## Tools
 
@@ -57,7 +60,8 @@ failed job shows the reason, also on the Settings tab with a button for its
 log. The tooltip has each task's state. A double click on a done job opens its
 output.
 
-Start runs the waiting jobs from the top of the list; its menu, or the list's
+Start runs the waiting jobs from the top of the list (drag jobs to change their
+order); its menu, or the list's
 right-click menu, runs only the selected ones (also those that failed, were
 canceled or are skipped). Stop cancels the running job; its menu can stop the
 queue when that job is done instead. When the queue has finished while another

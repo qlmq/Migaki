@@ -3,16 +3,19 @@
 Add, remove and reorder them with the buttons at the right end of the
 section's title line, by dragging within the list,
 or by dropping files and folders from Explorer (a folder adds its video files,
-in natural order). A job keeps at least one file.
+in natural order). A job keeps at least one file. A path too long for the list goes on in
+the next line.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPalette, QTextCharFormat, QTextLayout, QTextOption
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QLabel, QListWidget, QListWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QFileDialog, QLabel, QListView, QListWidget,
+    QListWidgetItem, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget,
 )
 
 from studio.media import folder_videos
@@ -38,6 +41,58 @@ def dropped_files(urls) -> list[str]:
     return files
 
 
+class _PathDelegate(QStyledItemDelegate):
+    """A path in the list's width: the folder dim, the name in the full color, as in the
+    job list, but whole."""
+
+    PAD_X, PAD_Y = 4, 2
+
+    def _layout(self, path: str, font, width: int, dim: QColor | None = None) -> QTextLayout:
+        layout = QTextLayout(path, font)
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAnywhere)
+        layout.setTextOption(option)
+        if dim is not None:
+            folder = QTextLayout.FormatRange()
+            folder.start, folder.length = 0, max(path.rfind("\\"), path.rfind("/")) + 1
+            folder.format = QTextCharFormat()
+            folder.format.setForeground(dim)
+            layout.setFormats([folder])
+        layout.beginLayout()
+        y = 0.0
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(max(1, width - 2 * self.PAD_X))
+            line.setPosition(QPointF(0, y))
+            y += line.height()
+        layout.endLayout()
+        return layout
+
+    def sizeHint(self, option, index) -> QSize:
+        width = self.parent().viewport().width()
+        layout = self._layout(index.data(PATH_ROLE) or "", option.font, width)
+        return QSize(0, round(layout.boundingRect().height()) + 2 * self.PAD_Y)
+
+    def paint(self, painter, option, index) -> None:
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.text = ""
+        style = opt.widget.style() if opt.widget else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+        group = (QPalette.ColorGroup.Disabled if not opt.state & QStyle.StateFlag.State_Enabled
+                 else QPalette.ColorGroup.Active if opt.state & QStyle.StateFlag.State_Active
+                 else QPalette.ColorGroup.Inactive)
+        color = opt.palette.color(group, QPalette.ColorRole.HighlightedText
+                                  if opt.state & QStyle.StateFlag.State_Selected
+                                  else QPalette.ColorRole.Text)
+        dim = QColor(color)
+        dim.setAlphaF(0.6)
+        painter.save()
+        painter.setPen(color)
+        self._layout(index.data(PATH_ROLE) or "", opt.font, opt.rect.width(), dim).draw(
+            painter, QPointF(opt.rect.left() + self.PAD_X, opt.rect.top() + self.PAD_Y))
+        painter.restore()
+
+
 class _List(QListWidget):
     files_dropped = Signal(list, int)   # paths, the row they go before
 
@@ -46,9 +101,25 @@ class _List(QListWidget):
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
-        self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
-        self.setUniformItemSizes(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.setItemDelegate(_PathDelegate(self))
         self.accept_files = True
+
+    def fit(self) -> None:
+        """As high as its files, or as the first MAX_ROWS of them (the rest scroll)."""
+        more = self.count() > MAX_ROWS      # (always or never: a bar that comes and goes
+        self.setVerticalScrollBarPolicy(    # changes the width, and so the lines)
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOn if more else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        rows = sum(self.sizeHintForRow(row) for row in range(min(self.count(), MAX_ROWS)))
+        self.setFixedHeight(max(rows, 18) + 2 * self.frameWidth() + 4)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.scheduleDelayedItemsLayout()
+            self.fit()
 
     def _external(self, event) -> bool:
         return event.source() is not self and event.mimeData().hasUrls()
@@ -126,18 +197,17 @@ class InputList(QWidget):
         self.read_only = read_only
         self.list.clear()
         for path in paths:
-            item = QListWidgetItem(path, self.list)
+            item = QListWidgetItem(path)     # (its text: for screen readers)
             item.setData(PATH_ROLE, path)
             item.setToolTip(path)
+            self.list.addItem(item)
         self.list.accept_files = not read_only
         self.list.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop if read_only
                                   else QAbstractItemView.DragDropMode.InternalMove)
         self.list.setAcceptDrops(not read_only)
         self.section.set_note("" if len(paths) < 2 else tr(
             "({count} files, joined in this order)").format(count=len(paths)))
-        rows = min(max(len(paths), 1), MAX_ROWS)
-        self.list.setFixedHeight(rows * max(self.list.sizeHintForRow(0), 18)
-                                 + 2 * self.list.frameWidth() + 4)
+        self.list.fit()
         self._update_buttons()
 
     def set_note(self, text: str) -> None:

@@ -29,6 +29,7 @@ CHECKS = [
     ("engines", ["tools/check_engines.py"]),
     ("avisynth", ["tools/check_avisynth.py"]),
     ("job_list", ["tools/check_job_list.py"]),
+    ("main_window", ["tools/check_main_window.py"]),
     ("running", ["tools/check_running.py"]),
     ("memory", ["tools/check_memory.py"]),
     ("workflows", ["tools/check_workflows.py"]),

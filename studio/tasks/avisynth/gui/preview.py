@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from studio.paths import window_settings
 from studio.shell import theme as app_theme
 from studio.shell.theme import jump_on_click
+from studio.widgets import GripSplitter
 
 from ..core.errors import Canceled, JobError
 from ..core.job import DONE, RUNNING, Job
@@ -36,9 +37,7 @@ from ..core.templates import TemplateStore
 from ..core import avs, encoder
 from ..i18n import tr
 from .code_editor import CodeEditor
-from .widgets import (
-    BackgroundPicker, GripSplitter, background_brush, background_text_color,
-)
+from .widgets import BackgroundPicker, background_brush, background_text_color
 from .job_panel import CropFields, completion_context
 
 

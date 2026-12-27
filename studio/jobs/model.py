@@ -244,20 +244,29 @@ class JobModel(QAbstractListModel):
                 del self.jobs[row]
                 self.endRemoveRows()
 
-    def move(self, jobs: list[Job], row: int) -> None:
-        """Move ``jobs`` (in list order) to before ``row``."""
+    def move(self, jobs: list[Job], row: int) -> bool:
+        """Move ``jobs`` (in list order) to before ``row``; they stay selected. False: they
+        are there already."""
         moving = [job for job in self.jobs if any(job is j for j in jobs)]
         if not moving:
-            return
+            return False
         before = self.jobs[row] if row < len(self.jobs) else None
         while before is not None and any(before is j for j in moving):
             row += 1
             before = self.jobs[row] if row < len(self.jobs) else None
-        self.beginResetModel()
         rest = [job for job in self.jobs if not any(job is j for j in moving)]
         at = len(rest) if before is None else next(i for i, j in enumerate(rest) if j is before)
-        self.jobs = rest[:at] + moving + rest[at:]
-        self.endResetModel()
+        order = rest[:at] + moving + rest[at:]
+        if all(a is b for a, b in zip(order, self.jobs)):
+            return False
+        self.layoutAboutToBeChanged.emit()
+        indexes = self.persistentIndexList()
+        held = [self.jobs[index.row()] for index in indexes]
+        self.jobs = order
+        self.changePersistentIndexList(
+            indexes, [self.index(self.row_of(job), 0) for job in held])
+        self.layoutChanged.emit()
+        return True
 
     def save(self) -> None:
         store.save_queue(self.jobs)

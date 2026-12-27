@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from pathlib import PureWindowsPath
 
-from PySide6.QtCore import QItemSelectionModel, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QListView, QStyle, QStyledItemDelegate,
@@ -269,7 +269,11 @@ class JobDelegate(QStyledItemDelegate):
 
 
 class JobList(QListView):
-    """Accepts dropped files; reorders the selected rows by drag and drop."""
+    """Accepts dropped files; reorders the selected rows by drag and drop. Where they go is
+    not left to Qt (the model takes no drops): the list finds the place, shows it with a line
+    between the jobs, and the owner moves them."""
+
+    DROP_LINE = 3       # px
 
     HINT_ICON, HINT_WIDTH, HINT_GAP = 32, 420, 10    # px: of the empty list's hint
 
@@ -285,6 +289,7 @@ class JobList(QListView):
         self.setDropIndicatorShown(True)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setAlternatingRowColors(True)
+        self._drop_row: int | None = None     # a drag of the jobs is over the list: before it
         self._running: dict[int, bool] = {}   # row -> running, as last laid out
         self._hint: tuple[str, list[str]] = ("", [])
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -307,6 +312,8 @@ class JobList(QListView):
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
+        if self._drop_row is not None:
+            QPainter(self.viewport()).fillRect(self._drop_mark(), theme.color("accent"))
         title, lines = self._hint
         if not title or self.model() is None or self.model().rowCount():
             return
@@ -353,6 +360,31 @@ class JobList(QListView):
         super().resizeEvent(event)
         self.viewport().update()   # the lines are elided to the width
 
+    # -- drag and drop ----------------------------------------------------------------
+    def drop_row(self, point) -> int:
+        """The row that jobs dropped at ``point`` go before (the row count: the end)."""
+        index = self.indexAt(point)
+        if not index.isValid():
+            return self.model().rowCount()
+        return index.row() + (point.y() > self.visualRect(index).center().y())
+
+    def _drop_mark(self) -> QRect:
+        """The line between the jobs where they go."""
+        count = self.model().rowCount()
+        y = 0
+        if count:
+            y = self.visualRect(self.model().index(min(self._drop_row, count - 1), 0)).top() \
+                if self._drop_row < count \
+                else self.visualRect(self.model().index(count - 1, 0)).bottom() + 1
+        area = self.viewport().rect()
+        top = max(0, min(y - self.DROP_LINE // 2, area.height() - self.DROP_LINE))
+        return QRect(0, top, area.width(), self.DROP_LINE)
+
+    def _show_drop(self, row: int | None) -> None:
+        if row != self._drop_row:
+            self._drop_row = row
+            self.viewport().update()
+
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls() or event.source() is self:
             event.acceptProposedAction()
@@ -360,22 +392,28 @@ class JobList(QListView):
     def dragMoveEvent(self, event):
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
+        elif event.source() is self:
+            super().dragMoveEvent(event)        # (scrolls near the edges)
+            self._show_drop(self.drop_row(event.position().toPoint()))
+            event.acceptProposedAction()
         else:
-            super().dragMoveEvent(event)
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        super().dragLeaveEvent(event)
+        self._show_drop(None)
 
     def dropEvent(self, event):
+        self._show_drop(None)
+        self.stopAutoScroll()
+        self.setState(self.State.NoState)
         if event.mimeData().hasUrls():
             paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
             if paths:
                 self.files_dropped.emit(paths)
             event.acceptProposedAction()
-            return
-        if event.source() is self:
-            index = self.indexAt(event.position().toPoint())
-            row = index.row() if index.isValid() else self.model().rowCount()
-            if index.isValid() and event.position().y() > self.visualRect(index).center().y():
-                row += 1
-            self.rows_dropped.emit(row)
-            # Never let the view move the rows itself.
-            event.setDropAction(Qt.DropAction.IgnoreAction)
-            event.accept()
+        elif event.source() is self:
+            event.acceptProposedAction()
+            row = self.drop_row(event.position().toPoint())
+            # Later: the drag is still going on, and moving the jobs changes the list.
+            QTimer.singleShot(0, self, lambda: self.rows_dropped.emit(row))

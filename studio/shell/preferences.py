@@ -1,6 +1,6 @@
 """Preferences dialog: pages chosen in a sidebar. The app's: General (language,
-notification, the folder for the files passed between tasks), Colors (shell/color_page.py) and
-Tools (the programs the tasks run, shell/tool_table.py). Then, under each task type's name,
+notification, the folder for the files passed between tasks), Colors (shell/color_page.py),
+Toolbar (its items and their order, shell/toolbar_page.py) and Tools (the programs the tasks run, shell/tool_table.py). Then, under each task type's name,
 the pages of its shared settings (``TaskType.create_settings``). OK saves all;
 a page can be opened directly (``PreferencesDialog(parent, (owner, key), detail)``,
 e.g. from a task's settings)."""
@@ -24,6 +24,7 @@ from studio.shell import i18n, theme
 from studio.shell.color_page import ColorPage
 from studio.shell.i18n import tr
 from studio.shell.tool_table import ToolTable
+from studio.shell.toolbar_page import ToolbarPage
 from studio.taskkit.base import TaskSettings
 from studio.taskkit.registry import REGISTRY
 from studio.widgets import browse_button, with_browse
@@ -36,7 +37,7 @@ PAGE_ROLE = Qt.ItemDataRole.UserRole
 class PreferencesDialog(QDialog):
     def __init__(self, parent: QWidget, page: tuple[str, str] | None = None, detail: str = ""):
         """``page``: (owner, key) to show first: owner "" for the app's ("general",
-        "tools"), else a task type's id and its page's key; ``detail`` goes to the
+        "toolbar", "tools" ...), else a task type's id and its page's key; ``detail`` goes to the
         task's ``show_detail``."""
         super().__init__(parent)
         self.setWindowTitle(tr("Preferences"))
@@ -58,6 +59,11 @@ class PreferencesDialog(QDialog):
         self._add_page(None, APP, "colors", tr("Colors"), tr(
             "The colors of every window. A change shows at once; OK keeps it, Cancel puts "
             "the saved colors back."), self.colors)
+        self.toolbar = ToolbarPage()
+        self._add_page(None, APP, "toolbar", tr("Toolbar"), tr(
+            "Drag the items to move, add or remove them; a double-click adds or removes one, "
+            "too. Label: shown with its text, or as an icon only. A change shows at once; "
+            "Cancel puts the toolbar back."), self.toolbar)
         self._add_page(None, APP, "tools", tr("Tools"), tr(
             "The programs and folders the tasks run. Empty: looked for next to the programs "
             "set here (ffprobe next to ffmpeg), then in PATH. Drop a program on a row to set "
@@ -251,6 +257,7 @@ class PreferencesDialog(QDialog):
     def reject(self) -> None:
         if self._tasks_can_close():
             self.colors.revert()
+            self.toolbar.revert()
             super().reject()
 
     def done(self, result: int) -> None:
@@ -276,6 +283,7 @@ class PreferencesDialog(QDialog):
         if values != tools.configured():
             tools.save(values)
         self.colors.save()
+        self.toolbar.save()
         code = self.language.currentData()
         if code != i18n.saved_language():
             i18n.save_language(code)

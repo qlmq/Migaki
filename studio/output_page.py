@@ -23,7 +23,7 @@ from studio.jobs.saving import (
 )
 from studio.shell import theme
 from studio.shell.i18n import tr
-from studio.widgets import Section, browse_button, page_layout, with_browse
+from studio.widgets import Section, WrappedText, browse_button, page_layout, with_browse
 
 MADE = "made"       # a done job's output (its settings not changed since)
 # The colors of what a task will do with its file (the strip's marks too).
@@ -210,16 +210,13 @@ class OutputPage(QWidget):
         self.existing = QComboBox(body)
         self.existing.activated.connect(
             lambda _index: self._edit(existing=self.existing.currentData()))
-        self.path = QLabel(body)
-        self.path.setWordWrap(True)
-        self.path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.path = WrappedText(body)
         self.state = QLabel(body)
         self.state.setWordWrap(True)
 
         for combo in (self.place, self.existing):     # (long choices: no wider than the page)
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(16)
-        self.path.setMinimumWidth(1)
         self.rows: dict[str, tuple[QWidget, QWidget]] = {}
         for key, label, field in (
                 ("place", tr("Save to"), self.place),
