@@ -10,7 +10,7 @@ have too (``params.ParameterEditor`` with the app's shared encoding presets).
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QDoubleValidator, QIntValidator
+from PySide6.QtGui import QDoubleValidator, QIntValidator, QValidator
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QLabel, QLineEdit, QMenu, QScrollArea, QSizePolicy,
     QStackedWidget, QVBoxLayout, QWidget,
@@ -36,6 +36,24 @@ def _placeholder(option: Option, context: dict) -> str:
     return text(context) if callable(text) else tr(text)
 
 
+class _OrEmpty:
+    """A number's validator that takes an empty field too. Qt's own call it unfinished, and a
+    field left so sends no ``editingFinished``: what was cleared would keep its number."""
+
+    def validate(self, text: str, position: int):
+        if not text.strip():
+            return QValidator.State.Acceptable, text, position
+        return super().validate(text, position)
+
+
+class _IntOrEmpty(_OrEmpty, QIntValidator):
+    pass
+
+
+class _FloatOrEmpty(_OrEmpty, QDoubleValidator):
+    pass
+
+
 class Field(QObject):
     """One option's editor widget."""
 
@@ -56,9 +74,9 @@ class Field(QObject):
         else:
             self.edit = QLineEdit(parent)
             if kind == "int":
-                self.edit.setValidator(QIntValidator(-2**31, 2**31 - 1, self.edit))
+                self.edit.setValidator(_IntOrEmpty(-2**31, 2**31 - 1, self.edit))
             elif kind == "float":
-                self.edit.setValidator(QDoubleValidator(self.edit))
+                self.edit.setValidator(_FloatOrEmpty(self.edit))
             self.edit.editingFinished.connect(self._text_finished)
             if kind in ("dir", "file"):
                 button = browse_button(None, tr("Choose a folder...") if kind == "dir"

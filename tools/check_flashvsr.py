@@ -427,6 +427,7 @@ def main() -> int:
     set_engine(FAKE)
 
     editor_checks(task)
+    cleared_field_checks(task)
     return finish(TEMP)
 
 
@@ -517,6 +518,64 @@ def editor_checks(task) -> None:
     editor.set_values({**values, "split": "none"})
     check("editor: read-only hides them too", editor.fields["tile_height"].widget.isHidden())
     editor.set_read_only(False)
+
+
+def cleared_field_checks(task) -> None:
+    """Fields typed in as the user does (keys, then the focus moves on), from job to job."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from studio.job_panel import JobPanel
+    from studio.jobs.workflows import WorkflowStore
+
+    app = QApplication.instance() or QApplication([])
+    jobs = [Job(inputs=[f"{name}.mkv"], tasks=[TaskEntry("flashvsr", task.default_values())])
+            for name in ("tall", "other")]
+    panel = JobPanel(WorkflowStore())
+    panel.resize(900, 700)
+    panel.show()
+    panel.activateWindow()
+    panel.set_jobs(jobs[:1])
+    panel._choose_page(("task", 0, 0))
+
+    def type_in(key: str, text: str) -> None:
+        edit = panel._editor.fields[key].edit
+        edit.setFocus()
+        app.processEvents()
+        edit.selectAll()
+        QTest.keyClick(edit, Qt.Key.Key_Delete)
+        QTest.keyClicks(edit, text)
+        QTest.keyClick(edit, Qt.Key.Key_Tab)
+        app.processEvents()
+
+    def shown(*keys: str) -> list[str]:
+        return [panel._editor.fields[key].edit.text() for key in keys]
+
+    type_in("height", "")
+    values = jobs[0].tasks[0].values
+    check("cleared: the height is left out", values["height"] is None, str(values["height"]))
+    type_in("width", "2160")
+    check("cleared: still empty after the width", shown("height", "width") == ["", "2160"],
+          str(shown("height", "width")))
+    panel.set_jobs(jobs[1:])
+    check("cleared: the other job has its own", shown("height", "width") == ["2160", ""],
+          str(shown("height", "width")))
+    panel.set_jobs(jobs[:1])
+    check("cleared: still empty when the job is chosen again",
+          shown("height", "width") == ["", "2160"], str(shown("height", "width")))
+    args = options_of(task, jobs[0].tasks[0].values)
+    check("cleared: only the width is passed", "--width 2160" in args
+          and not any(arg.startswith("--height") for arg in args), str(args))
+    # A number that cannot be left out comes back.
+    type_in("seed", "")
+    values = jobs[0].tasks[0].values
+    check("cleared: a value that is needed comes back", shown("seed") == ["1"]
+          and values["seed"] == 1, f"{shown('seed')} {values['seed']}")
+    type_in("sparse_topk_ratio", "")
+    check("cleared: and one with decimals", shown("sparse_topk_ratio")
+          == [f"{jobs[0].tasks[0].values['sparse_topk_ratio']:g}"], str(shown("sparse_topk_ratio")))
+    panel.close()
 
 
 if __name__ == "__main__":
