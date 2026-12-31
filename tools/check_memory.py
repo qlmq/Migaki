@@ -126,9 +126,19 @@ def needed_checks() -> None:
     check("needed: SeedVR2: with each model and precision as its own check says",
           all(abs(value) < 2 for value in off.values())
           and needed("seedvr", size="factor", vae_dtype="fp16") == 0, str(off))
-    check("needed: ReCaVSR: more in bf16 (its own check: 36 GiB at 4K, 26 with INT8)",
-          30 < needed("recavsr") < 34 and 40 < needed("recavsr", dit_linear="bf16") < 45
-          and needed("recavsr", size="factor", dit_linear="bf16") == 0)
+    # The same of ReCaVSR (recavsr_infer/runtime/offload.py).
+    presets = REGISTRY.get("recavsr").presets
+    off = {(name, height): needed("recavsr", **{**presets.values(f"4K: {name}"),
+                                                "height": height, "codec": "libx264"})
+           - encoding.memory_needed({"codec": "libx264", "height": height}) - own
+           for name, sizes in {"Balanced": (16.5, 22.9), "Quality": (25.0, 35.9)}.items()
+           for height, own in zip((1080, 2160), sizes)}
+    check("needed: ReCaVSR: near what its own check says, never less",
+          all(0 <= value < 1 for value in off.values())
+          and needed("recavsr", size="factor", dit_linear="bf16") == 0, str(off))
+    check("needed: ReCaVSR: the Wan decoder is not INT8, whatever its hidden setting says",
+          needed("recavsr", decoder="wan") == needed("recavsr", decoder_precision="bf16")
+          > needed("recavsr") + 5)
     check("needed: not known when only the input tells the size",
           needed("recavsr", size="factor") == needed("swiftvr", size="factor")
           == needed("relayvsr", size="model") == needed("flashvsr", height=None) == 0)

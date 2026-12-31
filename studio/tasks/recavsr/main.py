@@ -1,7 +1,7 @@
 """Super-resolution with ReCaVSR (its own ``inference.py`` in its own venv).
 
 Made for the version of ReCaVSR with the app's options (README, Super-resolution;
-2026-12-24, with INT8 for the whole model; ``inference.py --help``).
+2027-01-01, with the faster INT8; ``inference.py --help``).
 Started as ``python -u inference.py --progress-json --input ... --output <task
 folder>\\engine.mp4 ...`` in its folder (the model from its ``checkpoints``), then the
 input's audio is added (``taskkit.engine``). Every option is passed, so the output
@@ -11,7 +11,7 @@ part (the settings are hidden then), nor with the Wan decoder.
 Progress (``@@progress`` JSON, one event per block: 21 frames, then 8 each) and
 cancel (``cancel`` on stdin, exit code 130) follow FlashVSR+'s agreement:
 ``json_progress``. With compiling, the first block takes minutes at a new size; with INT8,
-about a minute the first time ever.
+about half a minute the first time ever.
 
 The built-in presets are named like FlashVSR+'s: FHD and 4K differ in the height,
 Balanced is INT8 everywhere (no Performance yet). The encoding (``taskkit.encoding``: the app's
@@ -20,8 +20,8 @@ The size is --height (the width from the display aspect ratio, even) or --scale,
 
 An output with an odd side needs a 4:4:4 pixel format, so ``prepare`` takes the
 chosen one's 4:4:4 counterpart then (hevc_nvenc and av1_nvenc have none). ReCaVSR
-plans by itself what stays in GPU memory; wrong options or too little memory (4K:
-about 17 GiB of RAM; for the virtual memory see ``memory_needed``) end it before the model
+plans by itself what stays in GPU memory; wrong options or too little memory (bf16 at
+4K: about 18 GiB of RAM; for the virtual memory see ``memory_needed``) end it before the model
 loads, with the reason on stderr's last line. HDR input is processed as SDR, with a
 warning in the log.
 
@@ -147,7 +147,7 @@ class ReCaVSRTask(engine.EngineTask):
     built_in = PRESETS
     default_preset = "4K: Balanced"
     default_encoding = "H.264 x264"
-    memory = (19, 26)       # with INT8 everywhere, by ReCaVSR's own check before it loads
+    memory = (17, 23)       # with INT8 everywhere, by ReCaVSR's own check before it loads
 
     def upgrade_values(self, values: dict) -> dict:
         """Values saved earlier run as they did then. Before 2026-12-24: no INT8 for the input
@@ -170,10 +170,14 @@ class ReCaVSRTask(engine.EngineTask):
         return values
 
     def memory_needed(self, values: dict) -> float:
-        """A third more unless everything is INT8 (bf16 at 4K: 36 GiB instead of 26)."""
-        values = self.full_values(values)
+        """More unless everything is INT8 (the Wan decoder never is): in bf16, 25 GiB at 1080p
+        and 36 at 4K."""
         needed = super().memory_needed(values)
-        return needed if all(values[name] == "int8" for name in INT8) else needed * 4 / 3
+        values = self.full_values(values)
+        if not needed or (values["decoder"] == "flashdecoder"
+                          and all(values[name] == "int8" for name in INT8)):
+            return needed
+        return needed + 6.3 + 1.7 * (values["height"] / 1080) ** 2
 
     def summary_parts(self, values: dict) -> list[str]:
         size = f"{values['height']}p" if values["size"] == "height" else f"×{values['scale']:g}"
