@@ -288,35 +288,37 @@ def value_checks(tasks: dict) -> None:
     check("relayvsr: the height must be a multiple of 4", relay.problems(values) == []
           and relay.problems({**values, "height": 1082}) != []
           and relay.problems({**model, "height": 1082}) == [])
-    for level in ("Quality", "Balanced", "Performance"):     # the earlier form of each
+    for level, (interval, attention_range, now) in RELAY_LEVELS_BEFORE.items():
+        ran = [str(interval), *RELAY_LEVELS[level][1:5], attention_range, "full", "decode"]
+        # Before the heights (2026-12-21).
         old = {k: v for k, v in preset_values(relay, f"FHD: {level}").items()
                if k not in ("size", "height", "model_scale", "encode_preset",
                             "wan_attention_range", "flash_overlap")}
-        old |= {"preset": level, "flash_attention_range": RELAY_RANGES_BEFORE[level]}
+        old |= {"preset": level, "window_size": interval, "flash_attention_range": attention_range}
         new = relay.upgrade_values(old)
         command = relay.command(relay.full_values(new), "in.mkv", Path("v.mp4"), "py", Path("."))
         check(f"relayvsr: {level} saved before the heights: 4x with its values",
               relay.saved_problems(new) == [] and "--height" not in command
               and command[command.index("--model-scale") + 1] == "4"
-              and options_of(relay, relay.full_values(new))
-              == [*RELAY_LEVELS[level][:5], RELAY_RANGES_BEFORE[level], "full", "decode"]
+              and options_of(relay, relay.full_values(new)) == ran
               and relay.summary(new) == "×4 · libx264" and "size" not in old
               and relay.upgrade_values(values) == values, f"{relay.summary(new)} {command}")
         saved_file_checks("relayvsr", old, {"size": "model", "model_scale": "4", "preset": "",
-                                            "window_size": old["window_size"]})
+                                            "window_size": interval})
         # Before the shared ranges (2026-12-24): as it ran then, the preset marked changed.
-        name = f"4K: {level}"
+        name, now = f"4K: {level}", now and f"4K: {now}"
         old = {k: v for k, v in preset_values(relay, name).items()
                if k not in ("wan_attention_range", "flash_overlap")}
-        old["flash_attention_range"] = RELAY_RANGES_BEFORE[level]
+        old |= {"window_size": interval, "flash_attention_range": attention_range}
         new = relay.full_values(relay.upgrade_values(old))
+        start = f"{now}{'' if level == 'Quality' else '*'} · " if now else ""
         check(f"relayvsr: {name} saved before the shared ranges: runs as it did",
-              relay.problems(new) == [] and options_of(relay, new)
-              == [*RELAY_LEVELS[level][:5], RELAY_RANGES_BEFORE[level], "full", "decode"]
-              and relay.summary(new).startswith(name + ("" if level == "Quality" else "*") + " "),
+              relay.problems(new) == [] and options_of(relay, new) == ran
+              and relay.summary(new) == start + "2160p · H.264 x264",
               f"{relay.summary(new)} {options_of(relay, new)}")
-        saved_file_checks("relayvsr", old, {"preset": name, "wan_attention_range": "full",
-                                            "flash_overlap": "decode"})
+        saved_file_checks("relayvsr", old, {"preset": now, "wan_attention_range": "full",
+                                            "flash_overlap": "decode", "window_size": interval})
+    relay_name_checks(relay)
     shared = preset_values(relay, "4K: Balanced")
     check("relayvsr: the shared range needs int8 (the small model's; the large one's is left out)",
           relay.problems(shared) == []
@@ -324,8 +326,6 @@ def value_checks(tasks: dict) -> None:
           and relay.problems({**shared, "flash_attention": "bf16"}) != []
           and relay.problems({**shared, "wan_attention": "bf16"}) == []
           and options_of(relay, {**shared, "wan_attention": "bf16"})[6] == "full")
-    mine = relay.upgrade_values({**old, "preset": "Mine"})
-    check("relayvsr: a preset of the user's keeps its name", mine["preset"] == "Mine")
     check("relayvsr: the six presets", {name: options_of(relay, preset_values(relay, name))
                                           for name in relay.presets.names()} == RELAY_LEVELS_AT,
           str({n: options_of(relay, preset_values(relay, n)) for n in relay.presets.names()}))
@@ -362,13 +362,49 @@ def value_checks(tasks: dict) -> None:
           and command[command.index("--video-pix-fmt") + 1] == "yuv420p10le", str(command))
 
 
+def relay_name_checks(relay) -> None:
+    """Tasks saved with a preset of before 2026-12-31: they run the same, the interval's level now
+    is their name."""
+    for size, height in (("FHD", 1080), ("4K", 2160)):
+        for level, (interval, _, now) in RELAY_LEVELS_BEFORE.items():
+            name, now = f"{size}: {level}", now and f"{size}: {now}"
+            old = {**preset_values(relay, name), "window_size": interval}
+            new = relay.upgrade_values(old)
+            rest = f"{height}p · H.264 x264"
+            check(f"relayvsr: {name} with an interval of {interval}: {now or 'no name'} now",
+                  new == {**old, "preset": now} and relay.upgrade_values(new) == new
+                  and relay.saved_problems(new) == []
+                  and options_of(relay, new) == [str(interval), *RELAY_LEVELS[level][1:]]
+                  and relay.summary(new) == (f"{now} · " if now else "") + rest, relay.summary(new))
+            saved_file_checks("relayvsr", old, new)
+            changed = relay.upgrade_values({**old, "seed": 7})
+            check(f"relayvsr: {name}, changed further: still marked", changed["seed"] == 7
+                  and relay.summary(changed) == (f"{now}* · " if now else "") + rest,
+                  relay.summary(changed))
+            other = {**old, "window_size": 40}                  # one that no preset had
+            check(f"relayvsr: {name} with another interval keeps its name",
+                  relay.upgrade_values(other) == other)
+    for name in relay.presets.names():
+        values = preset_values(relay, name)
+        check(f"relayvsr: {name} of now stays as it is", relay.upgrade_values(values) == values)
+        for own in ("Mine", f"{name} (mine)"):
+            mine = [{**values, "preset": own, "window_size": interval} for interval in (16, 24, 32)]
+            check(f"relayvsr: a preset of the user's keeps its name: {own}",
+                  [relay.upgrade_values(v) for v in mine] == mine)
+        del values["preset"]
+        check(f"relayvsr: {name} without its name gets none", relay.upgrade_values(values) == values)
+
+
 # What each preset passes (RelayVSR's own levels).
 RELAY_LEVELS = {
     "Quality": ["16", "bf16", "bf16", "bf16", "bf16", "full", "full", "decode"],
-    "Balanced": ["24", "int8", "int8", "int8", "int8", "tile", "tile", "reuse"],
-    "Performance": ["32", "int8", "int8", "int8", "int8", "tile", "tile", "reuse"],
+    "Balanced": ["16", "int8", "int8", "int8", "int8", "tile", "tile", "reuse"],
+    "Performance": ["24", "int8", "int8", "int8", "int8", "tile", "tile", "reuse"],
 }
-RELAY_RANGES_BEFORE = {"Quality": "full", "Balanced": "medium", "Performance": "narrow"}
+# Each level's interval until 2026-12-31, the small model's range until 2026-12-24, and the level
+# that has this interval now.
+RELAY_LEVELS_BEFORE = {"Quality": (16, "full", "Quality"), "Balanced": (24, "medium", "Performance"),
+                       "Performance": (32, "narrow", "")}
 RELAY_LEVELS_AT = {f"{size}: {level}": options for size in ("FHD", "4K")
                    for level, options in RELAY_LEVELS.items()}
 
@@ -807,7 +843,8 @@ def editor_checks(tasks: dict) -> None:
     check("relayvsr: choosing a preset keeps the encoding", editor.values
           == {**values, **relay.presets.values("FHD: Balanced"), "preset": "FHD: Balanced"}
           and editor.values["height"] == 1080
-          and editor.values["codec"] == "hevc_nvenc" and editor.values["window_size"] == 24)
+          and editor.values["codec"] == "hevc_nvenc" and editor.values["window_size"] == 16
+          and editor.values["wan_attention_range"] == "tile")
 
 
 # -- the real engines' parsers -----------------------------------------------------------------

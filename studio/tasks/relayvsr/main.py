@@ -1,8 +1,8 @@
 """Super-resolution with RelayVSR (its own ``inference.py`` in its own venv).
 
 Made for the version of RelayVSR with the app's options (README, Super-resolution;
-2026-12-24, with --height, the 2x model, all encoder options and the shared attention
-ranges; its docs/usage.md lists them).
+2026-12-31, with --height, the 2x model, all encoder options and the shared attention
+ranges in CUDA kernels of their own; its docs/usage.md lists them).
 Started as ``python -u inference.py --progress-json --input
 ... --output <task folder>\\engine.mp4 --overwrite ...`` in its folder (the models
 from its ``weights``: wan.safetensors and flash.safetensors, for the 2x model
@@ -12,19 +12,21 @@ not change when RelayVSR's defaults do.
 
 Progress (``@@progress`` JSON, one event per window) and cancel (``cancel`` on
 stdin, exit code 130) follow FlashVSR+'s agreement: ``json_progress``. The first
-window compiles kernels: about 20 s more with INT8 the first time, 5 s at a new width.
+window compiles kernels, which RelayVSR keeps: about 10 s more the first time.
 
-The built-in presets are RelayVSR's three levels (Quality = its defaults) at FHD and
-4K, which differ in the height only. The encoding (``taskkit.encoding``: the app's shared
-encoding presets) and the audio are not part of them.
+The built-in presets are RelayVSR's three levels (Quality = its defaults, Balanced = the
+same reference interval with all the faster options, Performance = a longer interval too) at
+FHD and 4K, which differ in the height only. The encoding (``taskkit.encoding``: the app's
+shared encoding presets) and the audio are not part of them.
 
 A model upscales exactly 4x or 2x. With --height (a multiple of 4; the width follows the
 display aspect ratio, also a multiple of 4) RelayVSR resizes the input to a quarter or a
 half of the output first. It plans what does not fit in GPU memory by itself. Wrong
 options, missing weights, a size the encoder cannot take (a side over 4096 for h264_nvenc,
-8192 for hevc_nvenc and av1_nvenc), no NVENC or too little memory end it before the models
-load, with the reason on stderr's last line. HDR input is processed as SDR, with a
-warning in the log.
+8192 for hevc_nvenc and av1_nvenc), no NVENC, the shared attention ranges on a GPU before the
+RTX 30 series or too little memory end it before the models load, with the reason on stderr's
+last line. It goes on with a warning in the log when the input is HDR (processed as SDR) and
+when other programs leave too little GPU memory (slower).
 
 Left out: --wan-offload-blocks / --wan-offload-kv (its ``auto`` fits them to the
 free GPU memory), --dtype (always bf16: fp16 is slower and fp32 does not go with
@@ -84,13 +86,14 @@ PARAMETERS = engine.EngineTask.with_audio([
      "description": "How far around each point the small model looks. Smaller is faster; "
                     "Narrow softens very fast motion. Shared: neighbouring points look at one "
                     "common area; the fastest, and closer to Full than Medium. It needs int8 for "
-                    "the small model's linear layers and attention"},
+                    "the small model's linear layers and attention, and a GPU of the RTX 30 series "
+                    "or later"},
     {"name": "wan_attention_range", "type": "choice", "group": "Upscaling",
      "label": "Large model: attention range", "default": "full",
      "choices": [{"value": "full", "label": "Full"}, {"value": "tile", "label": "Shared"}],
      "enabled_if": {"wan_attention": "int8"},
      "description": "Shared: neighbouring points look at one common area; faster, with about 1% "
-                    "less detail"},
+                    "less detail. It needs a GPU of the RTX 30 series or later"},
     {"name": "flash_overlap", "type": "choice", "group": "Upscaling",
      "label": "Frame between two intervals", "default": "decode",
      "choices": [{"value": "decode", "label": "Compute again"},
@@ -120,11 +123,15 @@ SHARED = {"flash_attention_range": "tile", "wan_attention_range": "tile",
           "flash_overlap": "reuse"}
 LEVELS = {
     "Quality": {},                                   # RelayVSR's defaults
-    "Balanced": {"window_size": 24, **SHARED, **INT8},
-    "Performance": {"window_size": 32, **SHARED, **INT8},
+    "Balanced": {**SHARED, **INT8},
+    "Performance": {"window_size": 24, **SHARED, **INT8},
 }
 PRESETS = {f"{size}: {level}": {"size": "height", "height": height, **values}
            for size, height in (("FHD", 1080), ("4K", 2160)) for level, values in LEVELS.items()}
+# Until 2026-12-31 Balanced had an interval of 24, as Performance now, and Performance one of 32,
+# which no preset has any more: (preset, interval) saved then -> the name now.
+RENAMED = {(name, interval): new for size in ("FHD", "4K") for name, interval, new in (
+    (f"{size}: Balanced", 24, f"{size}: Performance"), (f"{size}: Performance", 32, ""))}
 
 
 def translatable_strings() -> set[str]:
@@ -142,16 +149,20 @@ class RelayVSRTask(engine.EngineTask):
     built_in = PRESETS
     default_preset = "4K: Balanced"
     default_encoding = "H.264 x264"
-    memory = (21, 27)       # (INT8; it checks this itself too, more exactly)
+    memory = (21, 27)       # (Quality; the others need less. It checks this itself, more exactly)
 
     def upgrade_values(self, values: dict) -> dict:
-        """Values saved earlier run as they did then. Before the shared attention ranges
-        (2026-12-24): without them, whatever the default preset has now. Before --height and the
-        2x model (2026-12-21): always 4x, presets named by the level only (their values are
-        kept; the names are gone)."""
+        """Values saved earlier run as they did then. Before the levels of 2026-12-31: only the
+        presets' names change (RENAMED). Before the shared attention ranges (2026-12-24):
+        without them, whatever the default preset has now. Before --height and the 2x model
+        (2026-12-21): always 4x, presets named by the level only (their values are kept; the
+        names are gone)."""
         values = super().upgrade_values(values)
         if "window_size" in values:
             values = {"wan_attention_range": "full", "flash_overlap": "decode", **values}
+            renamed = RENAMED.get((values.get(params.PRESET_KEY), values["window_size"]))
+            if renamed is not None:
+                values[params.PRESET_KEY] = renamed
         if "size" in values or "window_size" not in values:
             return values
         values = {**values, "size": "model", "model_scale": "4"}
