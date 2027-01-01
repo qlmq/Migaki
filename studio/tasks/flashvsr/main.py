@@ -64,8 +64,8 @@ class FlashVSRTask(engine.EngineTask):
     json_progress = True
     default_encoding = "AV1 NVENC"
     temp_in_task_folder = False      # FlashVSR+'s .env sets TEMP (see the docstring)
-    # Balanced: its RAM and GPU memory (docs/performance.md) added up.
-    memory = (11, 21.5)
+    # Balanced, as FlashVSR+ measured it with AV1 NVENC, without the encoder's part.
+    memory = (12, 20.5)
 
     def __init__(self, type_id, folder, tr):
         text.install(tr)
@@ -87,8 +87,9 @@ class FlashVSRTask(engine.EngineTask):
         return values
 
     def upgrade_values(self, values: dict) -> dict:
-        """The encoding's (encode.py), then the processing options' (options.py). The presets
-        of 2026-12-25 are other values: a task saved with an earlier one keeps its own."""
+        """The encoding's (encode.py), then the processing options' (options.py). The presets got
+        other values on 2026-12-25, Performance and FHD: Balanced again on 2027-01-01: a task
+        saved with an earlier one keeps its own."""
         values = encode.upgraded(values)
         if any(key in values for key in REMOVED):       # (a user's own preset may be called so)
             name = values.get(PRESET_KEY, "")
@@ -103,13 +104,19 @@ class FlashVSRTask(engine.EngineTask):
             + params.saved_problems(self.parameters, shared, names)
 
     def memory_needed(self, values: dict) -> float:
-        """More with the attention caches (kept in RAM) in 16 instead of 8 bits, and with the
-        GPU memory Quality takes."""
+        """Within 2 GB of what FlashVSR+ measured for each preset: more with the attention caches
+        (kept in RAM) in 16 instead of 8 bits and what Quality takes on the GPU, less with tiles
+        (a part of the frame at a time)."""
         needed = super().memory_needed(values)
         values = self.full_values(values)
-        if not needed or values["attn_kernel"] == "int8_block_sparse":
+        if not needed:
             return needed
-        return needed + 6.5 + 2 * (values["height"] / 1080) ** 2
+        size = (values["height"] / 1080) ** 2
+        if values["attn_kernel"] != "int8_block_sparse":
+            needed += 11.3 + 0.7 * size
+        if values["split"] == "tile":
+            needed -= 0.9 * size
+        return needed
 
     def problems(self, values: dict) -> list[str]:
         """The processing options' (options.py), then the encoding and audio settings'."""

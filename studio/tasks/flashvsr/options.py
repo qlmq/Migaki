@@ -104,12 +104,17 @@ def _plain_decoder(values: dict) -> bool:
     return values.get("decoder_kernel", "none") == "none"
 
 
+def _original_dit(values: dict) -> bool:
+    """With the original's DiT. Quantized or in FP16 its blocks run on FlashVSR+'s own kernels,
+    which always deduplicate the prompt (the option is then ignored, with a warning)."""
+    return values.get("dit_quant", "none") == "none" and values.get("dit_dtype", "bf16") == "bf16"
+
+
 # What FlashVSR+ takes when these are not given, by the other options.
 AUTOMATIC: dict[str, Callable[[dict], int]] = {
     "decoder_tile_height": lambda v: 1152 if _plain_decoder(v) else 0,
     "decoder_tile_width": lambda v: 2048 if _plain_decoder(v) else 0,
-    "ffn_chunk_tokens": lambda v: 16384 if v.get("dit_quant") == "int8"
-    else 32768 if _split(v) == "full_frame" else 0,
+    "ffn_chunk_tokens": lambda v: 32768 if _split(v) == "full_frame" else 0,
 }
 
 
@@ -172,62 +177,64 @@ OPTIONS: tuple[Option, ...] = (
     Option("dit_dtype", "DiT precision", "Speed & precision", "choice", "bf16", "--dit-dtype",
            choices=("fp16", "bf16"),
            choice_labels={"fp16": "fp16", "bf16": "bf16 (original)"},
-           description="Working precision of the DiT, also of what its quantized layers take in "
-                       "and give out. Without a decoder kernel the Tiny Decoder has it too.",
-           quality="vs an FP32 DiT: fp16 57.7 dB, bf16 43.2 dB",
-           speed="fp16: 4K Quality about 27% faster; with W4A4 layers slower (4K Performance "
-                 "13%)",
-           vram=NOT_MEASURED, ram=NO_CHANGE),
+           description="Working precision of the DiT. fp16 runs its blocks on FlashVSR+'s own "
+                       "kernels; with DiT quantization, which does so too, the two differ "
+                       "little. Without a decoder kernel the Tiny Decoder has it too.",
+           quality="vs an FP32 DiT: fp16 58.3 dB, bf16 43.2 dB",
+           speed="fp16: 4K Quality about 58% faster; with DiT quantization about the same",
+           vram=NOT_MEASURED, ram=NO_CHANGE,
+           requires="fp16: RTX 30 or newer"),
     Option("dit_quant", "DiT quantization", "Speed & precision", "choice", "none",
            "--dit-quant", choices=("none", "int8", "w4a4"),
            choice_labels={"none": "none (original)", "int8": "INT8", "w4a4": "W4A4 (INT4)"},
-           description="Run the DiT's 240 large Linear layers as quantized matrix "
-                       "multiplications. int8 uses comfy-kitchen INT8 kernels (with rotation); "
-                       "w4a4 uses INT4 weights and activations (visibly noisier).",
-           quality="vs an FP32 DiT: int8 50.8 dB in fp16 and 42.4 dB in bf16; w4a4 29.9 dB",
-           speed="int8: about 15% faster; w4a4: about 6% faster than int8",
+           description="Run the DiT's blocks on FlashVSR+'s own kernels, their 240 large Linear "
+                       "layers as quantized matrix multiplications. int8: INT8 weights and "
+                       "activations; w4a4: INT4 ones (visibly noisier).",
+           quality="vs an FP32 DiT, with DiT precision fp16: int8 50.0 dB, w4a4 30.5 dB",
+           speed="The matrix multiplications vs fp16: int8 1.8 times, w4a4 2.9 times as fast",
            vram="At least 1.2 GiB less", ram=NO_CHANGE,
-           requires="int8: comfy-kitchen; w4a4: RTX 30 or newer"),
+           requires="RTX 30 or newer"),
     Option("attn_kernel", "Attention kernel", "Speed & precision", "choice", "auto",
            "--attn-kernel",
            choices=("auto", "sdpa", "block_sparse", "triton_block_sparse", "fp16_block_sparse",
                     "int8_block_sparse"),
            description="Stream attention backend. int8_block_sparse computes in INT8 and keeps "
-                       "the KV caches in INT8 too; fp16_block_sparse is what auto picks with "
-                       "the DiT in fp16.",
-           quality="Error vs FP32: fp16_block_sparse 0.0007-0.0016, block_sparse "
+                       "the KV caches in INT8 too (in an fp16 DiT the Q, K, V and output layers "
+                       "run in INT8 as well); fp16_block_sparse is what auto picks with the DiT "
+                       "in fp16.",
+           quality="Error vs FP32: fp16_block_sparse 0.0012-0.0016, block_sparse "
                    "0.0014-0.0018, int8_block_sparse 0.008-0.012",
-           speed="Attention vs block_sparse: int8_block_sparse 2.9 times as fast, "
+           speed="Attention vs block_sparse: int8_block_sparse 3.2 times as fast, "
                  "fp16_block_sparse 1.6 times",
            vram=NOT_MEASURED, ram="int8_block_sparse: half for the KV caches",
-           requires="fp16_block_sparse: DiT precision fp16"),
+           requires="int8_block_sparse and fp16_block_sparse: RTX 30 or newer; "
+                    "fp16_block_sparse: also DiT precision fp16"),
     Option("decoder_kernel", "Decoder kernel", "Speed & precision", "choice", "none",
            "--decoder-kernel", choices=("none", "fp16", "int8"),
            choice_labels={"none": "none (original)", "fp16": "fp16", "int8": "int8"},
            description="Run the Tiny Decoder on FlashVSR+'s own convolution kernels, made from "
                        "its FP32 weights; a frame of any size in one piece (no sub-tiles).",
-           quality="vs an FP32 decode: fp16 70.1 dB, int8 45.9 dB, none 51.3 dB",
-           speed="Decoder: fp16 about 2.5 times, int8 about 4 times as fast",
+           quality="vs an FP32 decode: fp16 64.1 dB, int8 45.0 dB, none 51.8 dB",
+           speed="Decoder: fp16 about 3.6 times, int8 about 5.9 times as fast",
            vram="Less: about 1 GiB of workspace, also at 4K", ram=NO_CHANGE,
            requires="RTX 30 or newer"),
     Option("lq_proj_dtype", "LQ projection precision", "Speed & precision", "choice", "bf16",
            "--lq-proj-dtype", choices=("fp16", "bf16", "int8", "int4"),
            choice_labels={"fp16": "fp16", "bf16": "bf16 (original)", "int8": "int8",
                           "int4": "int4 (W4A4)"},
-           description="Precision of the LQ projection (the input-side convolutions). fp16 and "
-                       "int8 run on FlashVSR+'s own convolution kernels, int4 as INT4 matrix "
-                       "multiplications (like --dit-quant w4a4). All but bf16 take the input "
+           description="Precision of the LQ projection (the input-side convolutions). All but "
+                       "bf16 run on FlashVSR+'s own convolution kernels and take the input "
                        "pixels without rounding them to bf16.",
-           quality="Error vs FP32: fp16 0.0003, int8 0.003, int4 0.04-0.05",
-           speed="The projection vs bf16: fp16 1.6 times, int8 3 times, int4 about 3.5 times "
-                 "as fast",
-           vram=NEGLIGIBLE, ram=NO_CHANGE),
+           quality="Error vs FP32: fp16 0.0004, int8 0.01, int4 0.04-0.07",
+           speed="The projection vs bf16: fp16 2.4 times, int8 4 times, int4 6 times as fast",
+           vram=NEGLIGIBLE, ram=NO_CHANGE,
+           requires="fp16, int8 and int4: RTX 30 or newer"),
     # -- color correction -----------------------------------------------------
     Option("color_correction", "Color correction", "Color correction", "bool", False, "--cf",
            negatable=True, cli="--cf / --no-color-correction",
            description="Wavelet color correction: pulls the low frequencies (colors) of the "
                        "output toward the input.",
-           quality="Colors follow the input", speed="About 2-3% of the processing time",
+           quality="Colors follow the input", speed="Less than 1% of the processing time",
            vram=NEGLIGIBLE, ram=NO_CHANGE),
     Option("color_correction_levels", "Wavelet levels", "Color correction", "int", 5,
            "--color-correction-levels", enabled=lambda v: v.get("color_correction"),
@@ -317,8 +324,9 @@ OPTIONS: tuple[Option, ...] = (
            description="With a frame split, copy the next layer's KV cache to the GPU while "
                        "the current layer computes.",
            quality=SAME,
-           speed="4K: a few % faster (Quality 2-3%); FHD: no gain. Slower when VRAM is tight",
-           vram="Up to about 1 GiB more", ram=NO_CHANGE),
+           speed="4K: a few % faster (Quality less than 1%); FHD: Balanced 1%, Performance 3%. "
+                 "Slower when VRAM is tight",
+           vram="4K: about 1 GiB more (half of that with int8_block_sparse)", ram=NO_CHANGE),
     Option("decoder_mem_resident", "GPU-resident decoder memory", "Memory", "str", "auto",
            "--decoder-mem-resident", enabled=_tiled,
            description="With a frame split, keep the decoder's temporal memory on the GPU "
@@ -335,9 +343,10 @@ OPTIONS: tuple[Option, ...] = (
            nullable=True, placeholder=_automatic("ffn_chunk_tokens"),
            description="Run the DiT's FFN in slabs of this many tokens to bound VRAM; 0 = "
                        "whole (original).",
-           quality="BF16 slabs differ slightly (PSNR about 58 dB); identical with INT8 layers",
-           speed="INT8 layers: 16384 is a few % faster than whole; others: whole is",
-           vram="Slabs take less (needed for full frame)",
+           quality="Identical with DiT quantization or DiT precision fp16; else slabs differ "
+                   "slightly (PSNR about 58 dB)",
+           speed="Larger slabs are slightly faster (1-3% of the FFN's time)",
+           vram="4K full frame: slabs take 2 GiB less (int8: 1 GiB, w4a4: 0.5 GiB)",
            ram=NO_CHANGE),
     Option("decode_every", "Decode every", "Memory", "str", "auto", "--decode-every",
            enabled=lambda v: _split(v) == "none",
@@ -363,15 +372,16 @@ OPTIONS: tuple[Option, ...] = (
            description="How many key blocks the 5 original (sparse) layers attend to, in "
                        "spatial-grid units.",
            quality="Smaller changes the output (1.5: 40.3 dB vs an FP32 DiT)",
-           speed="1.5: about 1% faster at 4K",
+           speed="1.5: 1-2% faster at 4K, 5-7% at FHD",
            vram=NO_CHANGE, ram=NO_CHANGE),
     Option("cross_attn_dedup", "Deduplicate prompt", "Attention range", "bool", False,
-           "--cross-attn-dedup", negatable=True,
+           "--cross-attn-dedup", negatable=True, enabled=_original_dit,
            description="Cross-attention attends to each distinct prompt token once: the 451 "
                        "identical padding tokens become one key weighted by their count (64 "
-                       "keys instead of 512).",
-           quality="The same math, but rounding differs (4K Balanced as close to an FP32 DiT "
-                   "as without it)",
+                       "keys instead of 512). DiT quantization and DiT precision fp16 always do "
+                       "it.",
+           quality="The same math, but rounding differs (as close to an FP32 DiT as without "
+                   "it)",
            speed="1-2% faster", vram=NEGLIGIBLE, ram=NO_CHANGE),
     Option("kv_cache_blocks", "KV cache blocks", "Attention range", "int", 3,
            "--kv-cache-blocks",
@@ -379,7 +389,7 @@ OPTIONS: tuple[Option, ...] = (
                        "blocks.",
            quality="Smaller changes the output (1: 38.5 dB vs an FP32 DiT, no visible "
                    "difference on long videos)",
-           speed="1: 5-6% faster at 4K, 1-3% at FHD", vram=NO_CHANGE,
+           speed="1: 3% faster at 4K, 4-5% at FHD", vram=NO_CHANGE,
            ram="1: about 3 GiB less (half of that with int8_block_sparse)"),
     # -- temporal -------------------------------------------------------------
     Option("temporal_compression", "Temporal compression", "Temporal", "choice", 4,
@@ -411,7 +421,8 @@ OPTIONS: tuple[Option, ...] = (
     Option("tiny_decoder_mode", "Tiny Decoder mode", "Advanced", "choice", "auto",
            "--tiny-decoder-mode", choices=("auto", "serial", "parallel"),
            enabled=_plain_decoder,
-           description="Tiny Decoder execution strategy; serial uses less workspace memory.",
+           description="Tiny Decoder execution strategy; serial uses less workspace memory. "
+                       "auto is serial with a frame split.",
            quality=SAME, speed=NOT_MEASURED,
            vram="serial: less; parallel ran out of VRAM at 4K", ram=NO_CHANGE),
     Option("tiny_decoder_channels_last", "Channels-last decoder", "Advanced", "bool", True,

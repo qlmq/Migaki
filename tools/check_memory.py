@@ -97,16 +97,15 @@ def needed_checks() -> None:
         task_type = REGISTRY.get(task)
         return task_type.memory_needed({**task_type.default_values(), **values})
 
-    # Its RAM and GPU memory at 1080p and 4K (docs/performance.md), in GiB without the encoder.
+    # FlashVSR+ measured these with AV1 NVENC (its part included), in GiB at 1080p and 4K.
     presets = REGISTRY.get("flashvsr").presets
     off = {f"{size}: {name}": needed("flashvsr", **{**presets.values(f"{size}: {name}"),
-                                                    "codec": "libx264"})
-           - encoding.memory_needed({"codec": "libx264", "height": height}) - own
-           for name, sizes in {"Quality": (19.3, 36.1), "Balanced": (10.9, 21.5),
-                               "Performance": (13.1, 18.4)}.items()
-           for (size, height), own in zip((("FHD", 1080), ("4K", 2160)), sizes)}
-    check("needed: FlashVSR+: near what each preset takes",
-          all(abs(value) < 4 for value in off.values()), str(off))
+                                                    "codec": "av1_nvenc"}) - own
+           for name, sizes in {"Quality": (25.0, 39.1), "Balanced": (13.1, 25.1),
+                               "Performance": (13.1, 20.2)}.items()
+           for size, own in zip(("FHD", "4K"), sizes)}
+    check("needed: FlashVSR+: near what each preset takes, never less",
+          all(0 <= value < 2 for value in off.values()), str(off))
     check("needed: more for SVT-AV1, less for 1080p", needed("flashvsr", codec="libsvtav1")
           > needed("flashvsr") + 5 and needed("flashvsr", height=1080) < needed("flashvsr") - 10)
     check("needed: every engine at a height, more the larger", all(

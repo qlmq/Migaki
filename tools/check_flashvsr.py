@@ -33,17 +33,17 @@ from studio.taskkit.registry import REGISTRY, task_directories  # noqa: E402
 
 WORK = TEMP / "work"
 
-# The options each built-in preset passes, as FlashVSR+'s .claude/CLAUDE.md lists them.
+# The options each built-in preset passes, as FlashVSR+'s docs/usage.md lists them (Presets).
 COMMON = "--cf --input-depth auto"
-KERNELS = "--attn-kernel int8_block_sparse --decoder-kernel int8 --cross-attn-dedup"
+KERNELS = "--kv-prefetch --dit-dtype fp16 --attn-kernel int8_block_sparse --decoder-kernel int8"
 QUALITY = "--dit-dtype fp16 --decoder-kernel fp16 --lq-proj-dtype fp16"
-BALANCED = f"--dit-dtype fp16 --dit-quant int8 --lq-proj-dtype int8 {KERNELS}"
-PERFORMANCE = ("--dit-quant w4a4 --lq-proj-dtype int4 --kv-cache-blocks 1 --sparse-topk-ratio 1.5 "
-               + KERNELS)
+BALANCED = f"{KERNELS} --dit-quant int8 --lq-proj-dtype int8"
+PERFORMANCE = (f"{KERNELS} --dit-quant w4a4 --lq-proj-dtype int4 --kv-cache-blocks 1 "
+               "--sparse-topk-ratio 1.5")
 PRESETS = {
     "4K: Quality": f"--height 2160 --full-frame {QUALITY}",
-    "4K: Balanced": f"--height 2160 --full-frame --kv-prefetch {BALANCED}",
-    "4K: Performance": f"--height 2160 --tile --tile-auto --kv-prefetch {PERFORMANCE}",
+    "4K: Balanced": f"--height 2160 --full-frame {BALANCED}",
+    "4K: Performance": f"--height 2160 --tile --tile-auto {PERFORMANCE}",
     "FHD: Quality": f"--height 1080 --decode-every 60 {QUALITY}",
     "FHD: Balanced": f"--height 1080 --full-frame {BALANCED}",
     "FHD: Performance": f"--height 1080 --full-frame {PERFORMANCE}",
@@ -61,6 +61,14 @@ FASTEST_BEFORE = {**BALANCED_BEFORE, "split": "tile", "tile_auto": True, "tile_h
                   "tile_width": 3840, "fast_norm": True, "dit_quant": "w4a4",
                   "decoder_int8_all": True, "lq_proj_dtype": "int4", "kv_cache_blocks": 1,
                   "sparse_topk_ratio": 1.5, "cross_attn_dedup": True}
+# The presets from then until 2027-01-01.
+BALANCED_SINCE = {"height": 2160, "split": "full_frame", "color_correction": True,
+                  "input_depth": "auto", "dit_dtype": "fp16", "dit_quant": "int8",
+                  "attn_kernel": "int8_block_sparse", "decoder_kernel": "int8",
+                  "lq_proj_dtype": "int8", "cross_attn_dedup": True, "kv_prefetch": True}
+PERFORMANCE_SINCE = {**BALANCED_SINCE, "split": "tile", "tile_auto": True, "tile_height": 768,
+                     "tile_width": 3840, "dit_dtype": "bf16", "dit_quant": "w4a4",
+                     "lq_proj_dtype": "int4", "kv_cache_blocks": 1, "sparse_topk_ratio": 1.5}
 
 
 FFMPEG = app_tools.resolve("ffmpeg") or ""
@@ -178,6 +186,12 @@ def value_checks(task) -> None:
               for change in ({}, {"split": "none"}, {"decoder_kernel": "none"})
               for flag in ("--kv-prefetch", "--tiny-decoder-mode serial")]
           == [True, False, False, False, True, True])
+    check("only what applies is passed: the deduplicated prompt with the original's DiT", [
+        "--cross-attn-dedup" in options_of(task, {**values, "cross_attn_dedup": True, **change})
+        for change in ({}, {"dit_quant": "none"}, {"dit_dtype": "bf16"},
+                       {"dit_quant": "none", "dit_dtype": "bf16"},
+                       {"dit_quant": "none", "dit_dtype": "bf16", "cross_attn_dedup": False})]
+          == [False, False, False, True, False])
     check("problems: the FP16 attention without the DiT in FP16; one of the decoder tile's sides 0",
           [len(task.problems({**values, **change})) for change in (
               {"attn_kernel": "fp16_block_sparse"},
@@ -187,6 +201,7 @@ def value_checks(task) -> None:
               {"decoder_tile_height": 0}, {"decoder_tile_height": 0, "decoder_kernel": "none"},
               {"decoder_tile_width": 1024, "decoder_kernel": "none"})] == [0, 1, 1, 0, 0, 0, 1, 0])
     upgrade_checks(task)
+    since_checks(task)
     earlier = {k.replace("_params", "_parameters"): "" if k.endswith("_params") else v
                for k, v in values.items()}
     check("saved while the tuning was the engine's: the same, written out",
@@ -227,9 +242,9 @@ def upgrade_checks(task) -> None:
           and task.upgrade_values(new) == new,
           f"{task.saved_problems(new)} {options_of(task, new)}")
     new = task.upgrade_values(before(task, "4K: Fastest", **FASTEST_BEFORE))
-    check("saved before the kernels: 4K: Fastest is Performance now",
-          task.saved_problems(new) == [] and task.summary(new).startswith("4K: Performance ")
-          and options_of(task, new) == options_of(task, task.presets.values("4K: Performance")),
+    check("saved before the kernels: 4K: Fastest is Performance now, the DiT still in bf16",
+          task.saved_problems(new) == [] and task.summary(new).startswith("4K: Performance* ")
+          and options_of(task, new) == without(task, "4K: Performance", "--dit-dtype fp16"),
           f"{task.summary(new)} {options_of(task, new)}")
     keys = ("decoder_kernel", "dit_dtype", "attn_kernel", "dit_quant", "decoder_tile_height")
     found = [tuple(task.upgrade_values(before(task, "", **change))[key] for key in keys)
@@ -247,6 +262,38 @@ def upgrade_checks(task) -> None:
     chosen = {**task.default_values(), "preset": "4K: Fastest", "decoder_tile_height": 1152,
               "decoder_tile_width": 2048}
     check("saved since: nothing is replaced", task.upgrade_values(chosen) == chosen)
+
+
+def without(task, preset: str, *options: str) -> list[str]:
+    """What today's ``preset`` passes, without some of it."""
+    return [o for o in options_of(task, task.presets.values(preset)) if o not in options]
+
+
+def since_checks(task) -> None:
+    """Values saved with the presets of 2026-12-25, some of which changed on 2027-01-01."""
+    now = task.default_values()
+    options = sys.modules["studio_tasks.flashvsr.options"].default_values()
+
+    def saved(preset: str, values: dict) -> dict:
+        return {**now, **options, **values, "preset": preset}
+
+    old = saved("4K: Balanced", BALANCED_SINCE)
+    check("saved since the kernels: 4K: Balanced is today's, and so are its files",
+          task.upgrade_values(old) == old and task.saved_problems(old) == []
+          and task.summary(old) == "4K: Balanced · 2160p · AV1 NVENC"
+          and task.fingerprint(old) == task.fingerprint(now)
+          and options_of(task, old) == without(task, "4K: Balanced"),
+          f"{task.summary(old)} {options_of(task, old)}")
+    for name, values, missing in (
+            ("4K: Performance", PERFORMANCE_SINCE, ["--dit-dtype fp16"]),
+            ("FHD: Balanced", {**BALANCED_SINCE, "height": 1080, "kv_prefetch": False},
+             ["--kv-prefetch"])):
+        old = saved(name, values)
+        check(f"saved since the kernels: {name} as it was, marked as changed",
+              task.upgrade_values(old) == old and task.saved_problems(old) == []
+              and task.summary(old).startswith(f"{name}* ")
+              and options_of(task, old) == without(task, name, *missing),
+              f"{task.summary(old)} {options_of(task, old)}")
 
 
 def preset_file_checks(task) -> None:
@@ -493,14 +540,20 @@ def editor_checks(task) -> None:
     check("editor: read-only", not editor.fields["seed"].widget.isEnabled()
           and not combo.isEnabled() and not encode.isEnabled())
     found = []
-    for change in ({}, {"decoder_kernel": "none"}, {"dit_quant": "none"},
-                   {"dit_quant": "none", "split": "tile"}):
+    for change in ({}, {"decoder_kernel": "none"}, {"dit_quant": "none"}, {"split": "tile"}):
         editor.set_values({**values, **change})
         found.append(["".join(c for c in editor.fields[key].edit.placeholderText() if c.isdigit())
                       for key in ("decoder_tile_height", "decoder_tile_width", "ffn_chunk_tokens")])
     check("editor: what automatic takes with the other options", found == [
-        ["0", "0", "16384"], ["1152", "2048", "16384"], ["0", "0", "32768"], ["0", "0", "0"]],
+        ["0", "0", "32768"], ["1152", "2048", "32768"], ["0", "0", "32768"], ["0", "0", "0"]],
         str(found))
+    found = []
+    for change in ({}, {"dit_quant": "none"}, {"dit_quant": "none", "dit_dtype": "bf16"}):
+        editor.set_values({**values, **change})
+        row = editor.fields["cross_attn_dedup"]
+        found.append((row.widget.isHidden(), row.check.isChecked()))
+    check("editor: the deduplicated prompt is a choice only with the original's DiT, and then as "
+          "the preset has it", found == [(True, True), (True, True), (False, True)], str(found))
     editor.set_values({**values, "split": "none"})
     editor.set_read_only(False)
     options = sys.modules["studio_tasks.flashvsr.options"].OPTIONS

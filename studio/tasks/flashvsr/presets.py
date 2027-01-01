@@ -39,23 +39,25 @@ def _saved_values(values: dict, defaults: dict | None) -> dict:
 # has the app's shared encoding presets, chosen and applied independently.
 # ---------------------------------------------------------------------------
 
-# The CLI defaults match the original FlashVSR+. Decided 2026-12-25 with FlashVSR+'s
-# kernels; the speeds, memory and quality of each are in its docs/performance.md.
+# The CLI defaults match the original FlashVSR+. Decided 2026-12-25 and, with faster
+# kernels, 2027-01-01; the speeds, memory and quality of each are in FlashVSR+'s
+# docs/performance.md.
 _COMMON = {"color_correction": True, "input_depth": "auto"}     # 16 bits for 10/12-bit sources
 # "Quality": only what is at least as close to an FP32 run as the original BF16. No KV
-# prefetch at 4K: 2-3% for about 0.8 GiB of GPU memory.
+# prefetch at 4K: less than 1% for 1.2 GiB of GPU memory.
 _QUALITY = {**_COMMON, "dit_dtype": "fp16", "decoder_kernel": "fp16", "lq_proj_dtype": "fp16"}
 # "Balanced": INT8 for everything it can be used for, still closer to FP32 than the original
-# (the DiT stays in FP16 between its INT8 layers).
+# (the DiT stays in FP16 between its INT8 layers). The deduplicated prompt is not passed: the
+# DiT's kernels always do it (options.py). It stays set, so that the tasks saved and the files
+# made while it was passed (until 2027-01-01) still have this preset's settings.
 _BALANCED = {**_COMMON, "dit_dtype": "fp16", "dit_quant": "int8",
              "attn_kernel": "int8_block_sparse", "decoder_kernel": "int8",
-             "lq_proj_dtype": "int8", "cross_attn_dedup": True}
+             "lq_proj_dtype": "int8", "kv_prefetch": True, "cross_attn_dedup": True}
 # "Performance": a little rougher (thin lines and patterns): INT4 for the DiT and the LQ
 # projection, a shorter KV cache and a smaller top-k budget for the 5 sparse attention
-# layers. The DiT stays in BF16: with W4A4 layers FP16 is 13% slower and no closer.
-_PERFORMANCE = {**_COMMON, "dit_quant": "w4a4", "attn_kernel": "int8_block_sparse",
-                "decoder_kernel": "int8", "lq_proj_dtype": "int4", "kv_cache_blocks": 1,
-                "sparse_topk_ratio": 1.5, "cross_attn_dedup": True}
+# layers.
+_PERFORMANCE = {**_BALANCED, "dit_quant": "w4a4", "lq_proj_dtype": "int4",
+                "kv_cache_blocks": 1, "sparse_topk_ratio": 1.5}
 _FULL_FRAME_4K = {"height": 2160, "split": "full_frame"}
 # Tile size chosen per video for the fewest processed pixels (at most
 # 768x3840): 3 full-width 768-row tiles for 16:9, the fastest measured layout
@@ -63,11 +65,11 @@ _FULL_FRAME_4K = {"height": 2160, "split": "full_frame"}
 # 2944x768 strips. 768x3840 stays as the fixed size when auto is switched off.
 # Only with W4A4 layers are tiles faster than the whole frame (4%; INT8: 1%).
 _TILES_4K = {"height": 2160, "split": "tile", "tile_auto": True,
-             "tile_height": 768, "tile_width": 3840, "kv_prefetch": True}
+             "tile_height": 768, "tile_width": 3840}
 # FHD: Quality runs without a split at a multiple of 128 (2048x1152) and shrinks
 # to 1080 at the end; decode every 60 latents keeps the RAM flat on long videos.
 # The others take the whole frame in one piece (1080 padded to 1152, no final shrink)
-# and need no decode-every; KV prefetch gains nothing there.
+# and need no decode-every.
 _FHD = {"height": 1080, "decode_every": "60"}
 _FULL_FRAME_FHD = {"height": 1080, "split": "full_frame"}
 # No preset sets --decoder-mem-resident: its default (auto) keeps as much of the
@@ -76,7 +78,7 @@ _FULL_FRAME_FHD = {"height": 1080, "split": "full_frame"}
 
 BUILTIN_PRESETS = {
     "4K: Quality": {**_FULL_FRAME_4K, **_QUALITY},
-    "4K: Balanced": {**_FULL_FRAME_4K, **_BALANCED, "kv_prefetch": True},
+    "4K: Balanced": {**_FULL_FRAME_4K, **_BALANCED},
     "4K: Performance": {**_TILES_4K, **_PERFORMANCE},
     "FHD: Quality": {**_FHD, **_QUALITY},
     "FHD: Balanced": {**_FULL_FRAME_FHD, **_BALANCED},
