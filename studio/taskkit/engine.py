@@ -521,7 +521,11 @@ class EngineTask(TaskType):
             return 0
         low, high = self.memory
         share = (height ** 2 - 1080 ** 2) / (2160 ** 2 - 1080 ** 2)      # by the pixels
-        return low + (high - low) * max(share, 0) + encoding.memory_needed(values)
+        return low + (high - low) * max(share, 0) + self.encoder_memory(values)
+
+    def encoder_memory(self, values: dict) -> float:
+        """The encoder's part of ``memory_needed``: as much as an ffmpeg of its own takes."""
+        return encoding.memory_needed(values)
 
     def preset_keys(self) -> tuple[str, ...]:
         """The values that name a preset (not parameters)."""

@@ -1,8 +1,8 @@
 """Super-resolution with RelayVSR (its own ``inference.py`` in its own venv).
 
 Made for the version of RelayVSR with the app's options (README, Super-resolution;
-2026-12-31, with --height, the 2x model, all encoder options and the shared attention
-ranges in CUDA kernels of their own; its docs/usage.md lists them).
+2027-01-02, with --height, the 2x model, all encoder options and the shared attention
+ranges, which run each model in INT8 kernels of its own; its docs/usage.md lists them).
 Started as ``python -u inference.py --progress-json --input
 ... --output <task folder>\\engine.mp4 --overwrite ...`` in its folder (the models
 from its ``weights``: wan.safetensors and flash.safetensors, for the 2x model
@@ -12,7 +12,8 @@ not change when RelayVSR's defaults do.
 
 Progress (``@@progress`` JSON, one event per window) and cancel (``cancel`` on
 stdin, exit code 130) follow FlashVSR+'s agreement: ``json_progress``. The first
-window compiles kernels, which RelayVSR keeps: about 10 s more the first time.
+window compiles kernels, which RelayVSR keeps: about 1 s more the first time, 10 s with
+Quality.
 
 The built-in presets are RelayVSR's three levels (Quality = its defaults, Balanced = the
 same reference interval with all the faster options, Performance = a longer interval too) at
@@ -91,9 +92,9 @@ PARAMETERS = engine.EngineTask.with_audio([
     {"name": "wan_attention_range", "type": "choice", "group": "Upscaling",
      "label": "Large model: attention range", "default": "full",
      "choices": [{"value": "full", "label": "Full"}, {"value": "tile", "label": "Shared"}],
-     "enabled_if": {"wan_attention": "int8"},
-     "description": "Shared: neighbouring points look at one common area; faster, with about 1% "
-                    "less detail. It needs a GPU of the RTX 30 series or later"},
+     "enabled_if": {"wan_linear": "int8", "wan_attention": "int8"},
+     "description": "Shared: neighbouring points look at one common area; faster, with almost "
+                    "the same detail. It needs a GPU of the RTX 30 series or later"},
     {"name": "flash_overlap", "type": "choice", "group": "Upscaling",
      "label": "Frame between two intervals", "default": "decode",
      "choices": [{"value": "decode", "label": "Compute again"},
@@ -149,7 +150,7 @@ class RelayVSRTask(engine.EngineTask):
     built_in = PRESETS
     default_preset = "4K: Balanced"
     default_encoding = "H.264 x264"
-    memory = (21, 27)       # (Quality; the others need less. It checks this itself, more exactly)
+    memory = (14, 21)       # Balanced and Performance, by RelayVSR's own check before it loads
 
     def upgrade_values(self, values: dict) -> dict:
         """Values saved earlier run as they did then. Before the levels of 2026-12-31: only the
@@ -169,6 +170,30 @@ class RelayVSRTask(engine.EngineTask):
         if values.get(params.PRESET_KEY) in LEVELS:
             values[params.PRESET_KEY] = ""
         return values
+
+    def wan_range(self, values: dict) -> str:
+        """RelayVSR refuses the large model's shared range without INT8 (the choice is hidden
+        then)."""
+        applies = params.applies(self.by_name["wan_attention_range"], values)
+        return values["wan_attention_range"] if applies else "full"
+
+    def memory_needed(self, values: dict) -> float:
+        """What its own check asks for, and up to 2 GB more (1080p to 4K). Only the large model
+        counts: without its shared range the attention cache is twice as large, and in bf16 so
+        are its weights."""
+        needed = super().memory_needed(values)
+        values = self.full_values(values)
+        if not needed or self.wan_range(values) == "tile":
+            return needed
+        size = (values["height"] / 1080) ** 2
+        return needed + (0.4 + 1.6 * size if values["wan_linear"] == "int8" else 6.3 + 1.4 * size)
+
+    def encoder_memory(self, values: dict) -> float:
+        """It encodes in its own process, and ``memory`` has the 6 GB its check allows for that:
+        only NVENC's GPU memory and SVT-AV1 come on top."""
+        if values["codec"].endswith("_nvenc"):
+            return 0.25 + 0.55 * (values["height"] / 1080) ** 2
+        return super().encoder_memory(values) if values["codec"] == "libsvtav1" else 0
 
     def problems(self, values: dict) -> list[str]:
         found = super().problems(values)
@@ -195,8 +220,7 @@ class RelayVSRTask(engine.EngineTask):
                 "--model-scale", values["model_scale"],
                 "--window-size", str(values["window_size"]),
                 "--flash-attention-range", values["flash_attention_range"],
-                "--wan-attention-range",
-                values["wan_attention_range"] if values["wan_attention"] == "int8" else "full",
+                "--wan-attention-range", self.wan_range(values),
                 "--flash-overlap", values["flash_overlap"],
                 "--wan-linear", values["wan_linear"], "--wan-attention", values["wan_attention"],
                 "--flash-linear", values["flash_linear"],

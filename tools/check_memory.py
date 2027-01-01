@@ -138,6 +138,26 @@ def needed_checks() -> None:
     check("needed: ReCaVSR: the Wan decoder is not INT8, whatever its hidden setting says",
           needed("recavsr", decoder="wan") == needed("recavsr", decoder_precision="bf16")
           > needed("recavsr") + 5)
+    # The same of RelayVSR, with the encoder as it counts it (inference.py, plan_wan_offload). Only
+    # the large model's linear layers and its shared range matter.
+    relay = {("int8", "int8", "tile"): {"libx264": (13.3, 20.1), "av1_nvenc": (14.1, 22.4),
+                                        "libsvtav1": (16.7, 32.5)},
+             ("int8", "int8", "full"): {"libx265": (15.5, 27.3), "hevc_nvenc": (16.3, 29.4),
+                                        "libsvtav1": (19.0, 39.8)},
+             ("bf16", "bf16", "full"): {"ffv1": (20.9, 31.9), "av1_nvenc": (21.7, 34.0),
+                                        "libsvtav1": (24.4, 44.4)}}
+    names = ("wan_linear", "wan_attention", "wan_attention_range")
+    off = {(*key, codec, height): needed("relayvsr", height=height, codec=codec,
+                                         **dict(zip(names, key))) - own
+           for key, codecs in relay.items() for codec, sizes in codecs.items()
+           for height, own in zip((1080, 2160), sizes)}
+    check("needed: RelayVSR: what its own check says with each encoder, never less",
+          all(0 <= value < 1.5 for value in off.values()), str(off))
+    check("needed: RelayVSR: a shared range that is hidden does not count",
+          needed("relayvsr", wan_linear="bf16") == needed("relayvsr", wan_linear="bf16",
+                                                          wan_attention_range="full")
+          and needed("relayvsr", wan_attention="bf16")
+          == needed("relayvsr", wan_attention_range="full"))
     check("needed: not known when only the input tells the size",
           needed("recavsr", size="factor") == needed("swiftvr", size="factor")
           == needed("relayvsr", size="model") == needed("flashvsr", height=None) == 0)

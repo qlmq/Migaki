@@ -14,10 +14,13 @@ with the app's ffmpeg. Prints OK / NG per check.
 of every choice and switch, to the real engines' own argument parsers (their
 venv's Python, in recavsr\\, relayvsr\\, seedvr\\ and swiftvr\\ there, or under their
 repositories' names, ReCaVSR\\ ...; torch is imported, no GPU is used), and checks that the task's defaults are the engines'.
+RelayVSR also says itself which precisions and ranges go together and how much virtual memory
+it needs.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -324,8 +327,10 @@ def value_checks(tasks: dict) -> None:
           relay.problems(shared) == []
           and relay.problems({**shared, "flash_linear": "bf16"}) != []
           and relay.problems({**shared, "flash_attention": "bf16"}) != []
-          and relay.problems({**shared, "wan_attention": "bf16"}) == []
-          and options_of(relay, {**shared, "wan_attention": "bf16"})[6] == "full")
+          and [(relay.problems(v), options_of(relay, v)[6]) for v in (
+              shared, {**shared, "wan_linear": "bf16"}, {**shared, "wan_attention": "bf16"},
+              {**shared, "wan_linear": "bf16", "wan_attention": "bf16"})]
+          == [([], "tile"), ([], "full"), ([], "full"), ([], "full")])
     check("relayvsr: the six presets", {name: options_of(relay, preset_values(relay, name))
                                           for name in relay.presets.names()} == RELAY_LEVELS_AT,
           str({n: options_of(relay, preset_values(relay, n)) for n in relay.presets.names()}))
@@ -845,6 +850,12 @@ def editor_checks(tasks: dict) -> None:
           and editor.values["height"] == 1080
           and editor.values["codec"] == "hevc_nvenc" and editor.values["window_size"] == 16
           and editor.values["wan_attention_range"] == "tile")
+    hidden = []
+    for change in ({}, {"wan_linear": "bf16"}, {"wan_attention": "bf16"}):
+        editor.set_values({**preset_values(relay, "4K: Balanced"), **change})
+        hidden.append(editor.rows["wan_attention_range"][1].isHidden())
+    check("relayvsr: the large model's range is a choice only with both its precisions in int8",
+          hidden == [False, True, True], str(hidden))
 
 
 # -- the real engines' parsers -----------------------------------------------------------------
@@ -912,6 +923,45 @@ if engine in ("recavsr", "relayvsr", "seedvr", "swiftvr"):
 for argv in commands:
     out.append({k: (str(v) if isinstance(v, Path) else v) for k, v in vars(parse(argv)).items()})
 print("@@" + json.dumps(out))
+"""
+
+
+# RelayVSR's main() before it loads the models: options that do not go together end it before its
+# plan for the GPU memory, and the plan (here for a GPU with 15 GB free and a 16:9 input, as the
+# task reckons) ends with the virtual memory it needs. No GPU is visible.
+RELAY_MAIN = r"""
+import json, sys, types
+import psutil, torch
+import inference
+from refvsr_inference import media
+from refvsr_inference.runtime import offload
+GIB = 1024 ** 3
+class Planned(Exception):
+    pass
+class Free(float):              # compared with what the run needs: that ends it
+    def __lt__(self, needed):
+        raise Planned(needed / GIB)
+def planned(*args):
+    raise Planned(0)
+media.input_size = lambda path: (270, 480)
+offload.available_commit = lambda: Free(0)
+offload.free_gpu_memory = lambda device: 15 * GIB
+torch.cuda.mem_get_info = lambda device=None: (15 * GIB, 16 * GIB)
+torch.cuda.get_device_capability = lambda device=None: (8, 0)
+psutil.virtual_memory = lambda: types.SimpleNamespace(available=64 * GIB)
+inference.VideoEncoder.preflight = lambda self, fps: None
+def run(argv):
+    sys.argv = ["inference.py", *argv]
+    try:
+        inference.main(inference.parse_args())
+    except Planned as end:
+        return end.args[0]
+    except ValueError as error:
+        return str(error)
+combinations, commands = json.load(sys.stdin)
+needed = [run(argv) for argv in commands]
+inference.plan_wan_offload = planned
+print("@@" + json.dumps([[run(argv) for argv in combinations], needed]))
 """
 
 
@@ -1080,8 +1130,8 @@ def expected(type_id: str, values: dict) -> dict:
                 **{k: values[k] for k in ("window_size", "flash_attention_range", "wan_linear",
                                           "wan_attention", "flash_linear", "flash_attention",
                                           "flash_overlap", "seed", "cpu_threads")},
-                "wan_attention_range": values["wan_attention_range"]
-                if values["wan_attention"] == "int8" else "full",
+                "wan_attention_range": "full" if "bf16" in (
+                    values["wan_linear"], values["wan_attention"]) else values["wan_attention_range"],
                 "dtype": "bf16", "overwrite": True, "progress_json": True,
                 "wan_offload_blocks": "auto", "wan_offload_kv": "auto", **encoder_of(values)}
     size = values["size"]
@@ -1154,6 +1204,54 @@ def progress_checks(root: Path) -> None:
               f"prefix {prefix!r}; missing " + "; ".join(missing))
 
 
+def relay_main_checks(task, folder: Path, python: Path, clip: Path) -> None:
+    """Of all combinations of RelayVSR's precisions and ranges, the task passes those the engine
+    takes as they are, and only those; and the virtual memory it reckons with is what the
+    engine's own check asks for."""
+    names = ("flash_attention", "wan_linear", "flash_linear", "wan_attention",
+             "flash_attention_range", "wan_attention_range")       # (options_of's order)
+    every = list(itertools.product(*([c.value for c in task.by_name[name].choices]
+                                     for name in names)))
+    video = TEMP / "real" / "c.mp4"
+    combinations = [["--input", str(clip), "--output", str(video),
+                     *(word for name, value in zip(names, values)
+                       for word in (f"--{name.replace('_', '-')}", value))] for values in every]
+    jobs = {(name, encode): {**preset_values(task, name), **task.encodings.values(encode)}
+            for name in task.presets.names()
+            for encode in ("H.264 x264", "AV1 NVENC", "AV1 SVT")}
+    jobs |= {(name, "INT8, full range"): {**preset_values(task, name), "wan_attention_range": "full"}
+             for name in ("FHD: Balanced", "4K: Balanced")}
+    commands = [task.command(values, str(clip), video, str(python), folder)[3:]
+                for values in jobs.values()]
+    env = {**os.environ, "PYTHONPATH": "", "CUDA_VISIBLE_DEVICES": "-1"}
+    result = subprocess.run([str(python), "-c", RELAY_MAIN], cwd=folder, capture_output=True,
+                            text=True, encoding="utf-8", errors="replace", env=env,
+                            input=json.dumps([combinations, commands]), timeout=120)
+    marker = [line for line in result.stdout.splitlines() if line.startswith("@@[")]
+    if result.returncode != 0 or not marker:
+        check("real RelayVSR: its checks before it loads ran", False, result.stderr[-800:])
+        return
+    ends, needed = json.loads(marker[0][2:])
+    refused = {values: end for values, end in zip(every, ends) if end}
+    wrong = []
+    for values in every:
+        full = {**task.default_values(), **dict(zip(names, values)), "preset": ""}
+        stopped, passed = task.problems(full), tuple(options_of(task, full)[1:7])
+        if not stopped and passed in refused:
+            wrong.append(f"{passed}: {refused[passed]}")
+        elif values not in refused and (stopped or passed != values):
+            wrong.append(f"{values}: the engine takes it; task: {stopped or passed}")
+    check(f"real RelayVSR: of {len(every)} combinations of precisions and ranges the task passes "
+          "what the engine takes", refused and len(refused) < len(every) and not wrong,
+          f"{len(wrong)}: " + "; ".join(wrong[:3]))
+    wrong = [f"{' '.join(job)}: {task.memory_needed(values):.1f}, engine "
+             f"{own if isinstance(own, str) else round(own, 1)}"
+             for (job, values), own in zip(jobs.items(), needed)
+             if isinstance(own, str) or not 0 <= task.memory_needed(values) - own < 2]
+    check(f"real RelayVSR: the virtual memory of {len(jobs)} tasks: what its own check asks for, "
+          "never less", not wrong, f"{len(wrong)}: " + "; ".join(wrong[:4]))
+
+
 def real_checks(tasks: dict, root: Path, clip: Path) -> None:
     progress_checks(root)
     for type_id, (name, _script) in ENGINES.items():
@@ -1207,6 +1305,8 @@ def real_checks(tasks: dict, root: Path, clip: Path) -> None:
         differ = [f"{k}: engine {own.get(k)!r}, task {v!r}" for k, v in defaults.items()
                   if own.get(k) != v]
         check(f"real {name}: the task's defaults are the engine's", not differ, "; ".join(differ))
+        if type_id == "relayvsr":
+            relay_main_checks(task, folder, python, clip)
 
 
 def main() -> int:
